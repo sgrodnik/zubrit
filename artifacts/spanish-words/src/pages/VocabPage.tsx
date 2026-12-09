@@ -725,6 +725,8 @@ export default function VocabPage() {
   const suppressRevealButtonClickRef = useRef(false);
   const revealScrollFrameRef = useRef<number | null>(null);
   const revealScrollTargetRef = useRef<number | null>(null);
+  const revealScrollCancelRef = useRef<(() => void) | null>(null);
+  const revealScrollInterruptedRef = useRef(false);
   const revealControlActionRef = useRef<() => void>(() => {});
   const scrollYRef = useRef(typeof window === "undefined" ? 0 : window.scrollY);
   const [isAtTop, setIsAtTop] = useState(() => typeof window === "undefined" || window.scrollY <= 1);
@@ -1046,8 +1048,9 @@ export default function VocabPage() {
     return true;
   }, [inverted, nextRevealTarget, revealTargets, revealed]);
 
-  const animateScrollTo = (targetY: number, durationMs = 2000, onComplete?: () => void) => {
+  const animateScrollTo = (targetY: number, durationMs = 2000, onComplete?: () => void, onCancel?: () => void) => {
     if (revealScrollFrameRef.current !== null) cancelAnimationFrame(revealScrollFrameRef.current);
+    revealScrollCancelRef.current = null;
     const startY = window.scrollY;
     revealScrollTargetRef.current = targetY;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1057,6 +1060,7 @@ export default function VocabPage() {
       if (onComplete) requestAnimationFrame(onComplete);
       return;
     }
+    revealScrollCancelRef.current = onCancel ?? null;
     const startTime = performance.now();
     const duration = durationMs;
     const animate = (now: number) => {
@@ -1067,11 +1071,23 @@ export default function VocabPage() {
       else {
         revealScrollFrameRef.current = null;
         revealScrollTargetRef.current = null;
+        revealScrollCancelRef.current = null;
         onComplete?.();
       }
     };
     revealScrollFrameRef.current = requestAnimationFrame(animate);
   };
+
+  const cancelRevealScroll = useCallback(() => {
+    revealScrollInterruptedRef.current = true;
+    if (revealScrollFrameRef.current === null) return;
+    cancelAnimationFrame(revealScrollFrameRef.current);
+    revealScrollFrameRef.current = null;
+    revealScrollTargetRef.current = null;
+    const onCancel = revealScrollCancelRef.current;
+    revealScrollCancelRef.current = null;
+    onCancel?.();
+  }, []);
 
   const scrollByRevealHeight = (height: number) => {
     const currentTarget = revealScrollFrameRef.current !== null ? revealScrollTargetRef.current ?? window.scrollY : window.scrollY;
@@ -1080,6 +1096,7 @@ export default function VocabPage() {
 
   const revealNextFromButton = () => {
     if (!nextRevealTarget) return;
+    revealScrollInterruptedRef.current = false;
     const { word } = nextRevealTarget;
     const row = document.querySelector<HTMLElement>(`[data-testid="row-word-${word.id}"]`);
     const lineIndex = nextRevealTarget.lineIndex;
@@ -1094,7 +1111,7 @@ export default function VocabPage() {
         window.clearTimeout(fallbackTimer);
         line.removeEventListener("transitionend", onTransitionEnd);
         requestAnimationFrame(() => {
-          if (!settingsRef.current.autoScroll) return;
+          if (!settingsRef.current.autoScroll || revealScrollInterruptedRef.current) return;
           const rect = line.getBoundingClientRect();
           const overflow = rect.bottom > window.innerHeight - 16 ? rect.bottom - window.innerHeight + 16 : 0;
           const delta = Math.max(row.getBoundingClientRect().height, overflow);
@@ -1118,7 +1135,7 @@ export default function VocabPage() {
       const delta = lineRect.top < viewportTop
         ? lineRect.top - viewportTop
         : lineRect.bottom - window.innerHeight + 16;
-      animateScrollTo(window.scrollY + delta, 2000, () => revealSelectedLine(false));
+      animateScrollTo(window.scrollY + delta, 2000, () => revealSelectedLine(false), () => revealSelectedLine(false));
     } else {
       revealSelectedLine(true);
     }
@@ -1144,7 +1161,34 @@ export default function VocabPage() {
 
   useEffect(() => () => {
     if (revealScrollFrameRef.current !== null) cancelAnimationFrame(revealScrollFrameRef.current);
+    revealScrollCancelRef.current = null;
   }, []);
+
+  useEffect(() => {
+    const onWheel = () => cancelRevealScroll();
+    const onTouchMove = () => cancelRevealScroll();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("input, textarea, select, button, [contenteditable='true']")) return;
+      cancelRevealScroll();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const root = document.documentElement;
+      const isScrollbar = event.pointerType === "mouse" && (event.clientX >= root.clientWidth || event.clientY >= root.clientHeight);
+      if (isScrollbar) cancelRevealScroll();
+    };
+    window.addEventListener("wheel", onWheel, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [cancelRevealScroll]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -1924,6 +1968,7 @@ export default function VocabPage() {
       {settings.showRevealButton && displayWords.length > 0 && !createLessonOpen && !lessonDetailsOpen && <button
         type="button"
         aria-label={revealButtonLabel}
+        data-reveal-control
         title={revealButtonTitle}
         onClick={event => {
           if (suppressRevealButtonClickRef.current) {
