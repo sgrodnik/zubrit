@@ -272,6 +272,10 @@ function suggestedLessonName(previousName: string): string {
 const LANGUAGES = {
   ru: {
     settings: "Настройки",
+    viewMode: "Режим просмотра",
+    autoViewMode: "Авто по ширине экрана",
+    tableView: "Таблица",
+    chatView: "Чат",
     detailedSettings: "Подробные настройки",
     hideAll: "скрыть все",
     showAll: "показать все",
@@ -357,6 +361,10 @@ const LANGUAGES = {
   },
   en: {
     settings: "Settings",
+    viewMode: "View mode",
+    autoViewMode: "Auto by screen width",
+    tableView: "Table",
+    chatView: "Chat",
     detailedSettings: "Detailed settings",
     hideAll: "hide all",
     showAll: "show all",
@@ -446,13 +454,15 @@ const getLang = () => (typeof navigator !== "undefined" && navigator.language.st
 
 type Theme = "day" | "night" | "auto";
 type ComplexSort = "original" | "easy" | "hard";
-interface Settings { fontSize: number; rowSpacing: number; complexRandomize: boolean; complexSort: ComplexSort; theme: Theme; soft: boolean; maxWidth: number; autoScroll: boolean; showRevealButton: boolean; revealButtonSize: number; }
+type ViewMode = "auto" | "table" | "chat";
+interface Settings { viewModePreference: ViewMode; fontSize: number; rowSpacing: number; complexRandomize: boolean; complexSort: ComplexSort; theme: Theme; soft: boolean; maxWidth: number; autoScroll: boolean; showRevealButton: boolean; revealButtonSize: number; }
 
 function normalizeSettings(value: any): Settings {
   const p = value && typeof value === "object" ? value : {};
   const raw = p.theme;
   const theme: Theme = raw === "day" || raw === "night" || raw === "auto" ? raw : "auto";
   return {
+    viewModePreference: p.viewModePreference === "chat" || p.viewModePreference === "table" ? p.viewModePreference : "auto",
     fontSize: Number.isFinite(p.fontSize) ? p.fontSize : 14,
     rowSpacing: Number.isFinite(p.rowSpacing) ? p.rowSpacing : 8,
     complexRandomize: typeof p.complexRandomize === "boolean" ? p.complexRandomize : false,
@@ -603,14 +613,16 @@ function LessonCard({ lesson, rank, today, now, t, p, onClick, padding = "10px 0
 }
 
 // ── Counter cell ──────────────────────────────────────────────────────────────
-function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding, fontSize, p }: {
+function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding, fontSize, p, touchTarget = false }: {
   rk: string; count: number;
   onInc: (k: string) => void; onDec: (k: string) => void;
   onReset: (k: string) => void; onResetAll: () => void;
-  rowPadding: number; fontSize: number; p: Palette;
+  rowPadding: number; fontSize: number; p: Palette; touchTarget?: boolean;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasLong = useRef(false);
 
@@ -620,7 +632,17 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding,
   };
   const onPointerUp = () => { if (timer.current) clearTimeout(timer.current); };
   const onClick = () => { if (!wasLong.current) onInc(rk); };
-  const close = () => { setMenu(null); setConfirmAll(false); };
+  const close = () => { setMenu(null); setMenuPosition(null); setConfirmAll(false); };
+
+  useLayoutEffect(() => {
+    if (!menu || !menuRef.current) return;
+    const rect = menuRef.current.getBoundingClientRect();
+    const gutter = 8;
+    setMenuPosition({
+      left: Math.max(gutter, Math.min(menu.x, window.innerWidth - rect.width - gutter)),
+      top: Math.max(gutter, Math.min(menu.y, window.innerHeight - rect.height - gutter)),
+    });
+  }, [menu, confirmAll]);
 
   const t = LANGUAGES[getLang()];
   const mi: React.CSSProperties = { display: "block", width: "100%", textAlign: "left", padding: "12px 20px", background: "none", border: "none", cursor: "pointer", fontSize: 16, color: p.fg };
@@ -631,14 +653,14 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding,
         aria-label={`${t.complexity} ${rk}: ${count}`}
         data-testid={`counter-${rk}`}
         onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onClick={onClick}
-        style={{ color: p.counterColor(count), fontVariantNumeric: "tabular-nums", background: "none", border: "none", cursor: "pointer", padding: `${rowPadding}px 8px`, fontSize, lineHeight: 1, display: "block", width: "100%", textAlign: "center", userSelect: "none", WebkitUserSelect: "none" }}
+        style={{ color: count === 0 && touchTarget ? p.fgVeryMuted : p.counterColor(count), opacity: count === 0 && touchTarget ? 0.3 : 1, fontVariantNumeric: "tabular-nums", background: "none", border: "none", cursor: "pointer", padding: `${rowPadding}px 8px`, fontSize, lineHeight: 1, display: "block", width: "100%", minWidth: touchTarget ? 44 : undefined, minHeight: touchTarget ? 44 : undefined, textAlign: "center", userSelect: "none", WebkitUserSelect: "none" }}
       >
-        {count > 0 ? count : ""}
+        {count > 0 ? count : touchTarget ? "0" : ""}
       </button>
       {menu && (
         <>
           <div style={{ position: "fixed", inset: 0, zIndex: 40 }} onClick={close} />
-          <div style={{ position: "fixed", zIndex: 50, background: p.menuBg, border: `1px solid ${p.menuBorder}`, left: menu.x, top: menu.y, fontSize: 13, minWidth: 150, color: p.fg }}>
+          <div ref={menuRef} style={{ position: "fixed", zIndex: 50, background: p.menuBg, border: `1px solid ${p.menuBorder}`, left: menuPosition?.left ?? menu.x, top: menuPosition?.top ?? menu.y, fontSize: 13, minWidth: 150, maxWidth: "calc(100vw - 16px)", maxHeight: "calc(100vh - 16px)", overflowY: "auto", color: p.fg }}>
             <button onClick={() => { onDec(rk); close(); }} style={mi}>−1</button>
             <button onClick={() => { onReset(rk); close(); }} style={mi}>{t.resetThis}</button>
             <div style={{ borderTop: `1px solid ${p.divider}` }} />
@@ -951,7 +973,15 @@ export default function VocabPage() {
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
   }, []);
+  const [isNarrowScreen, setIsNarrowScreen] = useState(() => window.matchMedia("(max-width: 600px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 600px)");
+    const handler = (e: MediaQueryListEvent) => setIsNarrowScreen(e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, []);
 
+  const viewMode = settings.viewModePreference === "auto" ? (isNarrowScreen ? "chat" : "table") : settings.viewModePreference;
   const isDark = settings.theme === "night" || (settings.theme === "auto" && systemDark);
   const baseP = isDark ? DARK : LIGHT;
   const p = settings.soft ? softenPalette(baseP, isDark) : baseP;
@@ -964,7 +994,7 @@ export default function VocabPage() {
       return;
     }
     const positions = new Map<string, number>();
-    document.querySelectorAll<HTMLTableRowElement>('tr[data-testid^="row-word-"]').forEach(row => {
+    document.querySelectorAll<HTMLElement>('[data-testid^="row-word-"]').forEach(row => {
       const id = row.getAttribute("data-testid");
       if (id) positions.set(id, row.getBoundingClientRect().top);
     });
@@ -1021,7 +1051,7 @@ export default function VocabPage() {
     shufflePositionsRef.current = null;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
-    document.querySelectorAll<HTMLTableRowElement>('tr[data-testid^="row-word-"]').forEach(row => {
+    document.querySelectorAll<HTMLElement>('[data-testid^="row-word-"]').forEach(row => {
       const id = row.getAttribute("data-testid");
       const previousTop = id ? previousPositions.get(id) : undefined;
       if (previousTop === undefined) return;
@@ -1525,6 +1555,27 @@ export default function VocabPage() {
     userSelect: "none",
     WebkitUserSelect: "none",
   };
+  const renderPrompt = (word: Word) => answerLines(inverted ? word.spanish : word.russian).map((line, lineIndex, lines) => <span key={lineIndex}
+    style={{ display: "block", minHeight: "1em", marginBottom: lineIndex < lines.length - 1 ? brLineGap : 0 }}>
+    {line}
+  </span>);
+  const renderAnswer = (word: Word) => {
+    const key = wordIdentity(word);
+    return <div className="answer-reveal" style={{ display: "flex", flexDirection: "column", gap: brLineGap }}>
+      {answerLines(inverted ? word.russian : word.spanish).map((line, lineIndex) => {
+        const lineToken = answerRevealKey(key, lineIndex);
+        const isLineRevealed = revealed.has(lineToken);
+        const hasText = Boolean(line.trim());
+        return <div key={lineIndex} data-reveal-line={lineIndex}
+          className={`answer-reveal__line${isLineRevealed ? " is-open" : ""}`}
+          onClick={hasText ? () => toggleReveal(key, lineIndex) : undefined}
+          style={{ cursor: hasText ? "pointer" : "default" }}>
+          {hasText && <span className="answer-reveal__placeholder" aria-hidden="true" style={{ background: p.placeholder, borderRadius: 2 }} />}
+          <span className="answer-reveal__content" aria-hidden={!isLineRevealed}>{line}</span>
+        </div>;
+      })}
+    </div>;
+  };
 
   const lnk: React.CSSProperties = { background: "none", border: "none", cursor: "pointer", textDecoration: "underline", padding: 0, fontSize: 13, color: p.fg };
   const lbl: React.CSSProperties = { display: "flex", alignItems: "center", gap: "0.75rem", color: p.fg };
@@ -1838,6 +1889,17 @@ export default function VocabPage() {
             <details className="zs">
               <summary style={{ cursor: "pointer", userSelect: "none", color: p.fgMuted }}>{t.detailedSettings}</summary>
               <div style={{ paddingTop: "0.7rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
+                <div role="radiogroup" aria-label={t.viewMode} style={lbl}>
+                  <span style={{ width: 120 }}>{t.viewMode}</span>
+                  {([ ["auto", t.autoViewMode], ["table", t.tableView], ["chat", t.chatView] ] as [ViewMode, string][]).map(([mode, label]) => (
+                    <label key={mode} style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <input type="radio" name="view-mode" value={mode} checked={settings.viewModePreference === mode}
+                        onChange={() => setSettings(current => ({ ...current, viewModePreference: mode }))} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+
                 <label style={lbl}>
                   <span style={{ width: 120 }}>{t.theme}</span>
                   <span style={{ display: "flex", gap: "1rem", alignItems: "center", flexWrap: "wrap" }}>
@@ -1916,8 +1978,7 @@ export default function VocabPage() {
           </div>
         </div>
 
-        {/* Table */}
-        <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: settings.fontSize }}>
+        {viewMode === "table" ? <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: settings.fontSize }}>
           <thead>
             <tr style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: "0.1em", color: p.fg }}>
               <th style={{ textAlign: "left", fontWeight: "normal", paddingBottom: "0.5em", paddingRight: "1em", lineHeight: 1 }}>{inverted ? secondLanguage : firstLanguage}</th>
@@ -1927,46 +1988,43 @@ export default function VocabPage() {
           </thead>
           <tbody>
             {displayWords.map((word, index) => {
-              const count = word.complexity;
               const previousWord = displayWords[index - 1];
               const nextWord = displayWords[index + 1];
               const startsNewGroup = Boolean(previousWord && previousWord.group !== word.group);
-              const startsLinkedGroup = Boolean(previousWord && nextWord?.joinWithPrevious && !word.joinWithPrevious);
+              const startsLinkedGroup = Boolean(nextWord?.joinWithPrevious && !word.joinWithPrevious);
+              const endsLinkedGroup = Boolean(word.joinWithPrevious && !nextWord?.joinWithPrevious);
               const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
-              return (
-                <tr key={word.id} data-testid={`row-word-${word.id}`}>
-                  <td style={{ ...cell, borderTop, paddingRight: "1em", color: p.fg, overflowWrap: "anywhere" }}>
-                    {answerLines(inverted ? word.spanish : word.russian).map((line, lineIndex, lines) => <span key={lineIndex}
-                      style={{ display: "block", minHeight: "1em", marginBottom: lineIndex < lines.length - 1 ? brLineGap : 0 }}>
-                      {line}
-                    </span>)}
-                  </td>
-                  <td style={{ ...cell, borderTop, textAlign: "center", padding: 0 }}>
-                    <CounterCell rk={word.key ?? String(word.id)} count={count} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} rowPadding={settings.rowSpacing} fontSize={settings.fontSize} p={p} />
-                  </td>
-                  <td data-testid={`cell-spanish-${word.id}`}
-                    style={{ ...cell, borderTop, paddingLeft: "1em", color: p.fg, overflowWrap: "anywhere" }}>
-                    <div className="answer-reveal" style={{ display: "flex", flexDirection: "column", gap: brLineGap }}>
-                      {answerLines(inverted ? word.russian : word.spanish).map((line, lineIndex) => {
-                        const key = wordIdentity(word);
-                        const lineToken = answerRevealKey(key, lineIndex);
-                        const isLineRevealed = revealed.has(lineToken);
-                        const hasText = Boolean(line.trim());
-                        return <div key={lineIndex} data-reveal-line={lineIndex}
-                          className={`answer-reveal__line${isLineRevealed ? " is-open" : ""}`}
-                          onClick={hasText ? () => toggleReveal(key, lineIndex) : undefined}
-                          style={{ cursor: hasText ? "pointer" : "default" }}>
-                          {hasText && <span className="answer-reveal__placeholder" aria-hidden="true" style={{ background: p.placeholder, borderRadius: 2 }} />}
-                          <span className="answer-reveal__content" aria-hidden={!isLineRevealed}>{line}</span>
-                        </div>;
-                      })}
-                    </div>
-                  </td>
-                </tr>
-              );
+              const borderBottom = endsLinkedGroup ? `1px solid ${p.fgMuted}` : undefined;
+              return <tr key={word.key ?? word.id} data-testid={`row-word-${word.id}`}>
+                <td style={{ ...cell, borderTop, borderBottom, paddingRight: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderPrompt(word)}</td>
+                <td style={{ ...cell, borderTop, borderBottom, textAlign: "center", padding: 0 }}>
+                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} rowPadding={settings.rowSpacing} fontSize={settings.fontSize} p={p} />
+                </td>
+                <td data-testid={`cell-spanish-${word.id}`} style={{ ...cell, borderTop, borderBottom, paddingLeft: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderAnswer(word)}</td>
+              </tr>;
             })}
           </tbody>
-        </table>
+        </table> : <div role="list" style={{ fontSize: settings.fontSize }}>
+          {displayWords.map((word, index) => {
+            const previousWord = displayWords[index - 1];
+            const nextWord = displayWords[index + 1];
+            const startsNewGroup = Boolean(previousWord && previousWord.group !== word.group);
+            const startsLinkedGroup = Boolean(nextWord?.joinWithPrevious && !word.joinWithPrevious);
+            const endsLinkedGroup = Boolean(word.joinWithPrevious && !nextWord?.joinWithPrevious);
+            const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
+            const borderBottom = endsLinkedGroup ? `1px solid ${p.fgMuted}` : undefined;
+            return <div key={word.key ?? word.id} role="listitem" data-testid={`row-word-${word.id}`}
+              style={{ padding: `${settings.rowSpacing}px 0`, lineHeight: 1, borderTop, borderBottom, userSelect: "none", WebkitUserSelect: "none" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                <div style={{ minWidth: 0, flex: "1 1 auto", color: p.fg, overflowWrap: "anywhere" }}>{renderPrompt(word)}</div>
+                <div style={{ flex: `0 0 ${Math.max(44, settings.fontSize * 1.4)}px` }}>
+                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} rowPadding={0} fontSize={settings.fontSize} p={p} touchTarget />
+                </div>
+              </div>
+              <div data-testid={`cell-spanish-${word.id}`} style={{ marginTop: brLineGap, marginLeft: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderAnswer(word)}</div>
+            </div>;
+          })}
+        </div>}
         {!isComplexLesson && currentLessonIndex >= 0 && sortedLessons.length > 1 && <nav aria-label={`${t.previousLesson} / ${t.nextLesson}`} style={{ display: "flex", flexDirection: "column", gap: 32, marginTop: 40 }}>
           {currentLessonIndex > 0 && <section>
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.previousLesson}</div>
