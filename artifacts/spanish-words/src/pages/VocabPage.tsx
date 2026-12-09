@@ -314,7 +314,7 @@ const LANGUAGES = {
     created: "Создан",
     updated: "Изменён",
     date: "Дата",
-    duration: "Длительность",
+    duration: "Время сегодня",
     sinceReveal: "С последнего раскрытия",
     noStudyTime: "Пока нет учтённого времени",
     minutesShort: "мин",
@@ -405,7 +405,7 @@ const LANGUAGES = {
     created: "Created",
     updated: "Edited",
     date: "Date",
-    duration: "Duration",
+    duration: "Time today",
     sinceReveal: "Since last reveal",
     noStudyTime: "No study time recorded yet",
     minutesShort: "min",
@@ -1592,14 +1592,15 @@ export default function VocabPage() {
   }).length;
   const totalCount = displayWords.length;
   const pct = totalCount > 0 ? Math.round((revealedCount / totalCount) * 100) : 0;
-  const lessonStudySeconds = Object.values(isComplexLesson ? complexStudySecondsByDate : activeLesson.studySecondsByDate ?? {})
-    .reduce((total, seconds) => total + seconds, 0);
+  const todayStudyDate = studyDateKey(clockNow);
+  const lessonStudySeconds = isComplexLesson
+    ? complexStudySecondsByDate[todayStudyDate] ?? 0
+    : activeLesson.studySecondsByDate?.[todayStudyDate] ?? 0;
   const sinceRevealSeconds = lastRevealAt === null ? null : Math.floor(Math.max(0, timerNow - lastRevealAt) / 1000);
 
   const languagePair = wordsText.match(/^\s*#lang\s+(\S+)\s+(.+?)\s*$/m);
   const firstLanguage = languagePair?.[1] ?? t.russian;
   const secondLanguage = languagePair?.[2] ?? t.spanish;
-  const todayStudyDate = studyDateKey(clockNow);
   const allStudySecondsByDate = useMemo(() => {
     const totals = { ...complexStudySecondsByDate };
     for (const lesson of lessonState.lessons) {
