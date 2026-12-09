@@ -657,7 +657,7 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding,
         aria-label={`${t.complexity} ${rk}: ${count}`}
         data-testid={`counter-${rk}`}
         onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onClick={onClick}
-        style={{ color: count === 0 && touchTarget ? p.fgVeryMuted : p.counterColor(count), opacity: count === 0 && touchTarget ? 0.3 : 1, fontVariantNumeric: "tabular-nums", background: "none", border: "none", cursor: "pointer", padding: `${rowPadding}px 8px`, fontSize, lineHeight: 1, display: "block", width: "100%", minWidth: touchTarget ? 44 : undefined, minHeight: touchTarget ? 44 : undefined, textAlign: "center", userSelect: "none", WebkitUserSelect: "none" }}
+        style={{ color: count === 0 && touchTarget ? p.fgVeryMuted : p.counterColor(count), opacity: count === 0 && touchTarget ? 0.3 : 1, fontVariantNumeric: "tabular-nums", background: "none", border: "none", cursor: "pointer", padding: `${rowPadding}px 8px`, fontSize, lineHeight: 1, display: "block", width: "100%", minWidth: touchTarget ? 44 : undefined, textAlign: "center", userSelect: "none", WebkitUserSelect: "none" }}
       >
         {count > 0 ? count : touchTarget ? "0" : ""}
       </button>
@@ -1575,7 +1575,7 @@ export default function VocabPage() {
     }
   };
 
-  const brLineGap = Math.max(1, settings.rowSpacing * 0.5);
+  const brLineGap = settings.rowSpacing * 0.25;
   const cell: React.CSSProperties = {
     padding: `${settings.rowSpacing}px 0`,
     verticalAlign: "middle",
@@ -2044,7 +2044,7 @@ export default function VocabPage() {
             const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
             const borderBottom = endsLinkedGroup ? `1px solid ${p.fgMuted}` : undefined;
             return <div key={word.key ?? word.id} role="listitem" data-testid={`row-word-${word.id}`}
-              style={{ padding: `${settings.rowSpacing}px 0`, lineHeight: 1, borderTop, borderBottom, userSelect: "none", WebkitUserSelect: "none" }}>
+              style={{ padding: `${settings.rowSpacing / 2}px 0`, lineHeight: 1, borderTop, borderBottom, userSelect: "none", WebkitUserSelect: "none" }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
                 <div style={{ minWidth: 0, flex: "1 1 auto", color: p.fg, overflowWrap: "anywhere" }}>{renderPrompt(word)}</div>
                 <div style={{ flex: `0 0 ${Math.max(44, settings.fontSize * 1.4)}px` }}>
