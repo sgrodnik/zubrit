@@ -1,5 +1,4 @@
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
-import { navigate } from "wouter/use-hash-location";
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, withoutLessonFlags } from "../features/lessons/model";
@@ -140,6 +139,18 @@ function homePath(): string {
 
 function lessonPath(id: string): string {
   return `/lesson/${encodeURIComponent(id)}`;
+}
+
+function navigateTo(path: string, replace = false): void {
+  const basePath = import.meta.env.BASE_URL;
+  const hash = path === "/" ? "" : `#${path}`;
+  const oldURL = window.location.href;
+  const newURL = new URL(`${basePath}${window.location.search}${hash}`, window.location.origin).href;
+  window.history[replace ? "replaceState" : "pushState"](null, "", newURL);
+  const event = typeof HashChangeEvent !== "undefined"
+    ? new HashChangeEvent("hashchange", { oldURL, newURL })
+    : new Event("hashchange");
+  window.dispatchEvent(event);
 }
 
 function recentStudyDateKeys(today: string, count: number): string[] {
@@ -827,7 +838,7 @@ export default function VocabPage() {
         setIsComplexLesson(false);
         setShowHome(false);
       } else {
-        navigate(homePath(), { replace: true });
+        navigateTo(homePath(), true);
         setIsComplexLesson(false);
         setShowHome(true);
       }
@@ -1264,7 +1275,7 @@ export default function VocabPage() {
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
-    navigate(lessonPath(lessonId), { replace });
+    navigateTo(lessonPath(lessonId), replace);
     if (lessonId !== COMPLEX_LESSON_ID) setLessonState(state => ({ ...state, activeId: lessonId }));
     setIsComplexLesson(lessonId === COMPLEX_LESSON_ID);
     setRevealed(new Set());
@@ -1288,7 +1299,7 @@ export default function VocabPage() {
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
-    navigate(homePath());
+    navigateTo(homePath());
     setIsComplexLesson(false);
     setShowHome(true);
   };
