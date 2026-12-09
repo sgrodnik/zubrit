@@ -332,6 +332,8 @@ const LANGUAGES = {
     revealNext: "Открыть следующую строку ответа",
     autoScroll: "Автоматическая прокрутка",
     previousLesson: "Предыдущий урок",
+    home: "Главная",
+    returnHome: "Вернуться на главную",
     nextLesson: "Следующий урок",
     showRevealButton: "Показывать плавающую кнопку",
     revealButtonSize: "Размер кнопки (px)",
@@ -421,6 +423,8 @@ const LANGUAGES = {
     revealNext: "Reveal the next answer line",
     autoScroll: "Automatic scrolling",
     previousLesson: "Previous lesson",
+    home: "Home",
+    returnHome: "Back to home",
     nextLesson: "Next lesson",
     showRevealButton: "Show floating button",
     revealButtonSize: "Button size (px)",
@@ -2025,18 +2029,29 @@ export default function VocabPage() {
             </div>;
           })}
         </div>}
-        {!isComplexLesson && currentLessonIndex >= 0 && sortedLessons.length > 1 && <nav aria-label={`${t.previousLesson} / ${t.nextLesson}`} style={{ display: "flex", flexDirection: "column", gap: 32, marginTop: 40 }}>
-          {currentLessonIndex > 0 && <section>
-            <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.previousLesson}</div>
-            <LessonCard key={sortedLessons[currentLessonIndex - 1].id} lesson={sortedLessons[currentLessonIndex - 1]} rank={sortedLessons.length - currentLessonIndex + 1} today={todayStudyDate} now={clockNow} t={t} p={p} padding="0 0 16px" onClick={() => {
-              openLesson(sortedLessons[currentLessonIndex - 1].id);
-              animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
-            }} />
-          </section>}
+        {!isComplexLesson && currentLessonIndex >= 0 && sortedLessons.length > 1 && <nav aria-label={`${t.nextLesson} / ${t.home} / ${t.previousLesson}`} style={{ display: "flex", flexDirection: "column", gap: 32, marginTop: 40 }}>
           {currentLessonIndex < sortedLessons.length - 1 && <section>
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.nextLesson}</div>
             <LessonCard key={sortedLessons[currentLessonIndex + 1].id} lesson={sortedLessons[currentLessonIndex + 1]} rank={sortedLessons.length - currentLessonIndex - 1} today={todayStudyDate} now={clockNow} t={t} p={p} padding="0 0 16px" onClick={() => {
               openLesson(sortedLessons[currentLessonIndex + 1].id);
+              animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
+            }} />
+          </section>}
+          <section>
+            <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.home}</div>
+            <button type="button" onClick={() => {
+              openHome();
+              animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
+            }} style={{ display: "block", width: "100%", textAlign: "left", padding: "0 0 16px", color: p.fg, background: "none", border: "none", cursor: "pointer" }}>
+              <span style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, fontSize: 14, lineHeight: 1.2 }}>
+                <span>{t.returnHome}</span>
+              </span>
+            </button>
+          </section>
+          {currentLessonIndex > 0 && <section>
+            <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.previousLesson}</div>
+            <LessonCard key={sortedLessons[currentLessonIndex - 1].id} lesson={sortedLessons[currentLessonIndex - 1]} rank={sortedLessons.length - currentLessonIndex + 1} today={todayStudyDate} now={clockNow} t={t} p={p} padding="0 0 16px" onClick={() => {
+              openLesson(sortedLessons[currentLessonIndex - 1].id);
               animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
             }} />
           </section>}
