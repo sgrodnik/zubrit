@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { navigate } from "wouter/use-hash-location";
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, withoutLessonFlags } from "../features/lessons/model";
@@ -126,21 +127,19 @@ function lessonStudySummary(lesson: Lesson, today: string, now: number, t: { min
   return `${Math.round(totalSeconds / 60)} ${t.minutesShort} · ${recency}`;
 }
 
-function lessonIdFromPath(pathname = window.location.pathname): string | null {
-  const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
-  const appPath = basePath && pathname.startsWith(basePath) ? pathname.slice(basePath.length) || "/" : pathname;
-  const match = appPath.match(/^\/lesson\/([^/]+)\/?$/);
+function lessonIdFromPath(pathname = window.location.hash.slice(1) || "/"): string | null {
+  const match = pathname.match(/^\/lesson\/([^/]+)\/?$/);
   if (!match) return null;
   try { return decodeURIComponent(match[1]); }
   catch { return null; }
 }
 
 function homePath(): string {
-  return import.meta.env.BASE_URL || "/";
+  return "/";
 }
 
 function lessonPath(id: string): string {
-  return `${import.meta.env.BASE_URL.replace(/\/$/, "")}/lesson/${encodeURIComponent(id)}`;
+  return `/lesson/${encodeURIComponent(id)}`;
 }
 
 function recentStudyDateKeys(today: string, count: number): string[] {
@@ -828,7 +827,7 @@ export default function VocabPage() {
         setIsComplexLesson(false);
         setShowHome(false);
       } else {
-        window.history.replaceState(null, "", homePath());
+        navigate(homePath(), { replace: true });
         setIsComplexLesson(false);
         setShowHome(true);
       }
@@ -839,8 +838,8 @@ export default function VocabPage() {
       setAllRevealed(false);
       setFilterLevel(lessonIdFromPath() === COMPLEX_LESSON_ID ? 1 : 0);
     };
-    window.addEventListener("popstate", syncRoute);
-    return () => window.removeEventListener("popstate", syncRoute);
+    window.addEventListener("hashchange", syncRoute);
+    return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
 
@@ -1265,8 +1264,7 @@ export default function VocabPage() {
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
-    if (replace) window.history.replaceState(null, "", lessonPath(lessonId));
-    else window.history.pushState(null, "", lessonPath(lessonId));
+    navigate(lessonPath(lessonId), { replace });
     if (lessonId !== COMPLEX_LESSON_ID) setLessonState(state => ({ ...state, activeId: lessonId }));
     setIsComplexLesson(lessonId === COMPLEX_LESSON_ID);
     setRevealed(new Set());
@@ -1290,7 +1288,7 @@ export default function VocabPage() {
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
-    window.history.pushState(null, "", homePath());
+    navigate(homePath());
     setIsComplexLesson(false);
     setShowHome(true);
   };
