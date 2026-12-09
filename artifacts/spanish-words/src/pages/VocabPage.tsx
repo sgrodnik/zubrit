@@ -1151,6 +1151,26 @@ export default function VocabPage() {
     revealScrollInterruptedRef.current = false;
     const { word } = nextRevealTarget;
     const row = document.querySelector<HTMLElement>(`[data-testid="row-word-${word.id}"]`);
+    const wordIndex = displayWords.findIndex(item => item.id === word.id);
+    const previousWord = wordIndex > 0 ? displayWords[wordIndex - 1] : undefined;
+    const previousRow = previousWord
+      ? document.querySelector<HTMLElement>(`[data-testid="row-word-${previousWord.id}"]`)
+      : null;
+    const previousRowWasFullyVisible = previousRow === null || (() => {
+      const rect = previousRow.getBoundingClientRect();
+      return rect.top >= 56 && rect.bottom <= window.innerHeight - 16;
+    })();
+    const limitScrollToKeepPreviousVisible = (delta: number) => {
+      if (!previousRow) return Math.max(0, delta);
+      const rect = previousRow.getBoundingClientRect();
+      const viewportTop = 56;
+      const viewportBottom = window.innerHeight - 16;
+      const availableHeight = viewportBottom - viewportTop;
+      if (rect.height > availableHeight) return Math.max(0, rect.top - viewportTop);
+      const minDelta = rect.bottom - viewportBottom;
+      const maxDelta = rect.top - viewportTop;
+      return Math.max(0, Math.min(maxDelta, Math.max(minDelta, delta)));
+    };
     const lineIndex = nextRevealTarget.lineIndex;
     const line = row?.querySelector<HTMLElement>(`[data-reveal-line="${lineIndex}"]`);
     const revealSelectedLine = (scrollAfterReveal: boolean) => {
@@ -1164,10 +1184,13 @@ export default function VocabPage() {
         line.removeEventListener("transitionend", onTransitionEnd);
         requestAnimationFrame(() => {
           if (!settingsRef.current.autoScroll || revealScrollInterruptedRef.current) return;
+          if (!previousRow) return;
           const rect = line.getBoundingClientRect();
-          const overflow = rect.bottom > window.innerHeight - 16 ? rect.bottom - window.innerHeight + 16 : 0;
-          const delta = Math.max(row.getBoundingClientRect().height, overflow);
-          if (delta > 0) scrollByRevealHeight(delta);
+          const viewportBottom = window.innerHeight - 16;
+          const overflow = rect.bottom > viewportBottom ? rect.bottom - viewportBottom : 0;
+          const desiredDelta = Math.max(row.getBoundingClientRect().height, overflow);
+          const delta = limitScrollToKeepPreviousVisible(desiredDelta);
+          if (Math.abs(delta) > 1) scrollByRevealHeight(delta);
         });
       };
       const onTransitionEnd = (event: TransitionEvent) => {
@@ -1177,16 +1200,18 @@ export default function VocabPage() {
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) requestAnimationFrame(finish);
       else fallbackTimer = window.setTimeout(finish, REVEAL_TRANSITION_MS + 50);
     };
-    if (!settings.autoScroll || !row || !line) {
+    if (!settings.autoScroll || !row || !line || (previousRow && !previousRowWasFullyVisible)) {
       revealSelectedLine(false);
       return;
     }
     const lineRect = line.getBoundingClientRect();
     const viewportTop = 56;
-    if (lineRect.top < viewportTop || lineRect.bottom > window.innerHeight) {
-      const delta = lineRect.top < viewportTop
+    const viewportBottom = window.innerHeight - 16;
+    if (lineRect.top < viewportTop || lineRect.bottom > viewportBottom) {
+      const desiredDelta = lineRect.top < viewportTop
         ? lineRect.top - viewportTop
-        : lineRect.bottom - window.innerHeight + 16;
+        : lineRect.bottom - viewportBottom;
+      const delta = limitScrollToKeepPreviousVisible(desiredDelta);
       animateScrollTo(window.scrollY + delta, 2000, () => revealSelectedLine(false), () => revealSelectedLine(false));
     } else {
       revealSelectedLine(true);
