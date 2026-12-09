@@ -17,6 +17,7 @@ export interface Word {
   spanish: string;
   complexity: number;
   group: number;
+  joinWithPrevious?: boolean;
   key?: string;
   sourceLessonId?: string;
   sourceLineId?: number;

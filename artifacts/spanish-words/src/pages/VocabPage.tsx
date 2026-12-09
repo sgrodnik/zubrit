@@ -275,7 +275,7 @@ const LANGUAGES = {
     detailedSettings: "Подробные настройки",
     hideAll: "скрыть все",
     showAll: "показать все",
-    wordListHint: "Список слов — пара на строку, разделитель Tab или « — »; сложность третьим полем через Tab. #lang Русский Турецкий задаёт заголовки, #i меняет направление",
+    wordListHint: "Список слов — пара на строку, разделитель Tab или « — »; сложность третьим полем через Tab. #br связывает соседние строки при рандоме, сохраняя порядок; #lang задаёт заголовки, #i меняет направление",
     theme: "Тема",
     themeDay: "День",
     themeNight: "Ночь",
@@ -360,7 +360,7 @@ const LANGUAGES = {
     detailedSettings: "Detailed settings",
     hideAll: "hide all",
     showAll: "show all",
-    wordListHint: "Word list — one pair per line; complexity is an optional third Tab-separated field. #lang Russian Turkish sets headers, #i reverses direction",
+    wordListHint: "Word list — one pair per line; complexity is an optional third Tab-separated field. #br keeps adjacent lines together and in order when randomized; #lang sets headers, #i reverses direction",
     theme: "Theme",
     themeDay: "Day",
     themeNight: "Night",
@@ -488,7 +488,15 @@ function shuffleGroupsAndWords(words: Word[]): Word[] {
     group.push(word);
     groups.set(word.group, group);
   }
-  return shuffle([...groups.values()]).flatMap(shuffle);
+  return shuffle([...groups.values()]).flatMap(group => {
+    const units: Word[][] = [];
+    for (const word of group) {
+      const previousUnit = units[units.length - 1];
+      if (word.joinWithPrevious && previousUnit) previousUnit.push(word);
+      else units.push([word]);
+    }
+    return shuffle(units).flat();
+  });
 }
 
 // ── Theme colours ─────────────────────────────────────────────────────────────
@@ -948,7 +956,7 @@ export default function VocabPage() {
   const baseP = isDark ? DARK : LIGHT;
   const p = settings.soft ? softenPalette(baseP, isDark) : baseP;
 
-  const wordOrderSignature = JSON.stringify(words.map(word => [word.key ?? word.id, word.russian, word.spanish, word.group]));
+  const wordOrderSignature = JSON.stringify(words.map(word => [word.key ?? word.id, word.russian, word.spanish, word.group, word.joinWithPrevious]));
 
   const captureShufflePositions = () => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1921,8 +1929,10 @@ export default function VocabPage() {
             {displayWords.map((word, index) => {
               const count = word.complexity;
               const previousWord = displayWords[index - 1];
+              const nextWord = displayWords[index + 1];
               const startsNewGroup = Boolean(previousWord && previousWord.group !== word.group);
-              const borderTop = startsNewGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
+              const startsLinkedGroup = Boolean(previousWord && nextWord?.joinWithPrevious && !word.joinWithPrevious);
+              const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
               return (
                 <tr key={word.id} data-testid={`row-word-${word.id}`}>
                   <td style={{ ...cell, borderTop, paddingRight: "1em", color: p.fg, overflowWrap: "anywhere" }}>

@@ -37,10 +37,15 @@ export function parseWords(text: string): Word[] {
   const words: Word[] = [];
   let group = 0;
   let separatorPending = false;
+  let joinNext = false;
   for (const [index, rawLine] of text.split("\n").entries()) {
     const line = rawLine.trim();
     if (!line) {
       if (words.length > 0) separatorPending = true;
+      continue;
+    }
+    if (/^#br$/i.test(line)) {
+      joinNext = words.length > 0;
       continue;
     }
     const content = line.replace(/\t\d+\s*$/, "");
@@ -53,11 +58,12 @@ export function parseWords(text: string): Word[] {
     const spanish = parts[1]?.trim();
     const complexity = Number(line.match(/\t(\d+)\s*$/)?.[1] ?? 0);
     if (!russian || !spanish) continue;
-    if (separatorPending) {
-      group++;
-      separatorPending = false;
-    }
-    words.push({ id: index + 1, russian, spanish, complexity, group });
+    const joinWithPrevious = joinNext && words.length > 0;
+    if (joinWithPrevious) group = words[words.length - 1].group;
+    else if (separatorPending) group++;
+    separatorPending = false;
+    joinNext = false;
+    words.push({ id: index + 1, russian, spanish, complexity, group, ...(joinWithPrevious ? { joinWithPrevious: true } : {}) });
   }
   return words;
 }
