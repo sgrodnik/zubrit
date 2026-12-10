@@ -330,6 +330,7 @@ const LANGUAGES = {
     hoursAgo: "ч назад",
     revealNextHint: "Пробел: открыть следующую строку ответа",
     revealNext: "Открыть следующую строку ответа",
+    unrevealed: "Не раскрыто",
     autoScroll: "Автоматическая прокрутка",
     previousLesson: "Предыдущий урок",
     home: "Главная",
@@ -421,6 +422,7 @@ const LANGUAGES = {
     hoursAgo: "h ago",
     revealNextHint: "Space: reveal the next answer line",
     revealNext: "Reveal the next answer line",
+    unrevealed: "Unrevealed",
     autoScroll: "Automatic scrolling",
     previousLesson: "Previous lesson",
     home: "Home",
@@ -1650,7 +1652,9 @@ export default function VocabPage() {
   const sortedLessons = [...lessonState.lessons].sort((a, b) => b.createdAt - a.createdAt);
   const currentLessonIndex = sortedLessons.findIndex(lesson => lesson.id === activeLesson.id);
   const buttonOffersTop = settings.autoScroll && !isAtTop;
-  const revealButtonLabel = hasHiddenWords ? t.revealNext : buttonOffersTop ? t.scrollToTop : t.restartReveals;
+  const unrevealedCount = Math.max(0, totalCount - revealedCount);
+  const revealButtonActionLabel = hasHiddenWords ? t.revealNext : buttonOffersTop ? t.scrollToTop : t.restartReveals;
+  const revealButtonLabel = `${revealButtonActionLabel} · ${t.unrevealed}: ${unrevealedCount}`;
   const revealButtonIcon = hasHiddenWords ? "↓" : buttonOffersTop ? "↑" : "↻";
   const revealButtonTitle = `${revealButtonLabel}${hasHiddenWords ? ` · ${t.revealNextHint}` : ""} · ${t.dragToMove}`;
 
@@ -2109,8 +2113,8 @@ export default function VocabPage() {
         onPointerMove={moveRevealButton}
         onPointerUp={finishRevealButtonDrag}
         onPointerCancel={finishRevealButtonDrag}
-        style={{ position: "fixed", left: revealButtonPosition ? `${revealButtonPosition.left}px` : undefined, top: revealButtonPosition ? `${revealButtonPosition.top}px` : undefined, right: revealButtonPosition ? "auto" : "max(16px, env(safe-area-inset-right, 0px))", bottom: revealButtonPosition ? "auto" : "max(16px, env(safe-area-inset-bottom, 0px))", zIndex: 50, width: revealButtonSize, height: revealButtonSize, border: `1px solid ${p.fgMuted}`, borderRadius: "50%", background: p.fg, color: p.bg, boxShadow: "0 2px 10px #0003", display: "grid", placeItems: "center", fontSize: revealButtonSize / 2, lineHeight: 1, cursor: "grab", touchAction: "none", userSelect: "none", transition: "transform 150ms ease" }}
-      >{revealButtonIcon}</button>}
+        style={{ position: "fixed", left: revealButtonPosition ? `${revealButtonPosition.left}px` : undefined, top: revealButtonPosition ? `${revealButtonPosition.top}px` : undefined, right: revealButtonPosition ? "auto" : "max(16px, env(safe-area-inset-right, 0px))", bottom: revealButtonPosition ? "auto" : "max(16px, env(safe-area-inset-bottom, 0px))", zIndex: 50, width: revealButtonSize, height: revealButtonSize, border: `1px solid ${p.fgMuted}`, borderRadius: "50%", background: p.fg, color: p.bg, boxShadow: "0 2px 10px #0003", display: "flex", alignItems: "center", justifyContent: "center", gap: Math.max(2, revealButtonSize * 0.02), lineHeight: 1, cursor: "grab", touchAction: "none", userSelect: "none", transition: "transform 150ms ease" }}
+      ><span aria-hidden="true" style={{ display: "inline-flex", alignItems: "center", lineHeight: 1, fontSize: revealButtonSize * 0.38 }}>{revealButtonIcon}</span><span aria-hidden="true" style={{ display: "inline-flex", alignItems: "center", lineHeight: 1, fontSize: Math.max(10, revealButtonSize * 0.18), fontVariantNumeric: "tabular-nums", transform: `translateY(${revealButtonSize * 0.02}px)` }}>{unrevealedCount}</span></button>}
     </>
   );
 }
