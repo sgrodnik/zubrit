@@ -859,15 +859,25 @@ export default function VocabPage() {
   }, [complexLastStudiedAt]);
 
   useEffect(() => {
+    const resetLessonScroll = () => {
+      revealScrollInterruptedRef.current = true;
+      if (revealScrollFrameRef.current !== null) cancelAnimationFrame(revealScrollFrameRef.current);
+      revealScrollFrameRef.current = null;
+      revealScrollTargetRef.current = null;
+      revealScrollCancelRef.current = null;
+      window.scrollTo(0, 0);
+    };
     const syncRoute = () => {
       const lessonId = lessonIdFromPath();
       if (!lessonId) {
         setIsComplexLesson(false);
         setShowHome(true);
       } else if (lessonId === COMPLEX_LESSON_ID) {
+        resetLessonScroll();
         setIsComplexLesson(true);
         setShowHome(false);
       } else if (lessonStateRef.current.lessons.some(lesson => lesson.id === lessonId)) {
+        resetLessonScroll();
         setLessonState(state => ({ ...state, activeId: lessonId }));
         setIsComplexLesson(false);
         setShowHome(false);
@@ -884,6 +894,7 @@ export default function VocabPage() {
       setFilterLevel(lessonIdFromPath() === COMPLEX_LESSON_ID ? 1 : 0);
     };
     window.addEventListener("hashchange", syncRoute);
+    if (requestedLessonExists) syncRoute();
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
@@ -2060,7 +2071,6 @@ export default function VocabPage() {
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.nextLesson}</div>
             <LessonCard key={sortedLessons[currentLessonIndex + 1].id} lesson={sortedLessons[currentLessonIndex + 1]} rank={sortedLessons.length - currentLessonIndex - 1} today={todayStudyDate} now={clockNow} t={t} p={p} padding="0 0 16px" onClick={() => {
               openLesson(sortedLessons[currentLessonIndex + 1].id);
-              animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
             }} />
           </section>}
           <section>
@@ -2078,7 +2088,6 @@ export default function VocabPage() {
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.previousLesson}</div>
             <LessonCard key={sortedLessons[currentLessonIndex - 1].id} lesson={sortedLessons[currentLessonIndex - 1]} rank={sortedLessons.length - currentLessonIndex + 1} today={todayStudyDate} now={clockNow} t={t} p={p} padding="0 0 16px" onClick={() => {
               openLesson(sortedLessons[currentLessonIndex - 1].id);
-              animateScrollTo(0, SCROLL_TO_TOP_DURATION_MS);
             }} />
           </section>}
         </nav>}
