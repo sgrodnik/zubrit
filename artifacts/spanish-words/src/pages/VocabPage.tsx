@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
-import { isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, withoutLessonFlags } from "../features/lessons/model";
+import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
 
 const CHANGELOG_ENTRIES = changelogMarkdown.split("\n").flatMap(line => {
@@ -299,6 +299,8 @@ const LANGUAGES = {
     complexity: "Сложность",
     spanish: "Испанский",
     resetThis: "Обнулить это",
+    edit: "Редактировать",
+    copyLine: "Скопировать строку",
     sure: "Точно?",
     yes: "да",
     no: "нет",
@@ -391,6 +393,8 @@ const LANGUAGES = {
     complexity: "Complexity",
     spanish: "Spanish",
     resetThis: "Reset this",
+    edit: "Edit",
+    copyLine: "Copy row",
     sure: "Are you sure?",
     yes: "yes",
     no: "no",
@@ -619,15 +623,18 @@ function LessonCard({ lesson, rank, today, now, t, p, onClick, padding = "10px 0
 }
 
 // ── Counter cell ──────────────────────────────────────────────────────────────
-function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding, fontSize, p, touchTarget = false }: {
+function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, onEdit, editText, editSeparator, rowPadding, fontSize, p, touchTarget = false }: {
   rk: string; count: number;
   onInc: (k: string) => void; onDec: (k: string) => void;
   onReset: (k: string) => void; onResetAll: () => void;
+  onEdit: (k: string, line: string, separator: string) => boolean;
+  editText: string; editSeparator: string;
   rowPadding: number; fontSize: number; p: Palette; touchTarget?: boolean;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
+  const [editDraft, setEditDraft] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasLong = useRef(false);
@@ -638,17 +645,40 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding,
   };
   const onPointerUp = () => { if (timer.current) clearTimeout(timer.current); };
   const onClick = () => { if (!wasLong.current) onInc(rk); };
-  const close = () => { setMenu(null); setMenuPosition(null); setConfirmAll(false); };
+  const close = () => { setMenu(null); setMenuPosition(null); setConfirmAll(false); setEditDraft(null); };
+  const copyLine = async () => {
+    try {
+      await navigator.clipboard.writeText(editText);
+      close();
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = editText;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (copied) close();
+    }
+  };
+  const editing = editDraft !== null;
 
   useLayoutEffect(() => {
-    if (!menu || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    const gutter = 8;
-    setMenuPosition({
-      left: Math.max(gutter, Math.min(menu.x, window.innerWidth - rect.width - gutter)),
-      top: Math.max(gutter, Math.min(menu.y, window.innerHeight - rect.height - gutter)),
-    });
-  }, [menu, confirmAll]);
+    if (!menu) return;
+    const updatePosition = () => {
+      if (!menuRef.current) return;
+      const rect = menuRef.current.getBoundingClientRect();
+      const gutter = 8;
+      setMenuPosition({
+        left: Math.max(gutter, Math.min(menu.x, window.innerWidth - rect.width - gutter)),
+        top: Math.max(gutter, Math.min(menu.y, window.innerHeight - rect.height - gutter)),
+      });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [menu, confirmAll, editing]);
 
   const t = LANGUAGES[getLang()];
   const mi: React.CSSProperties = { display: "block", width: "100%", textAlign: "left", padding: "12px 20px", background: "none", border: "none", cursor: "pointer", fontSize: 16, color: p.fg };
@@ -666,18 +696,35 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, rowPadding,
       {menu && (
         <>
           <div style={{ position: "fixed", inset: 0, zIndex: 40 }} onClick={close} />
-          <div ref={menuRef} style={{ position: "fixed", zIndex: 50, background: p.menuBg, border: `1px solid ${p.menuBorder}`, left: menuPosition?.left ?? menu.x, top: menuPosition?.top ?? menu.y, fontSize: 13, minWidth: 150, maxWidth: "calc(100vw - 16px)", maxHeight: "calc(100vh - 16px)", overflowY: "auto", color: p.fg }}>
-            <button onClick={() => { onDec(rk); close(); }} style={mi}>−1</button>
-            <button onClick={() => { onReset(rk); close(); }} style={mi}>{t.resetThis}</button>
-            <div style={{ borderTop: `1px solid ${p.divider}` }} />
-            {confirmAll
-              ? <div style={{ padding: "6px 16px", display: "flex", gap: 8, alignItems: "center" }}>
-                  <span style={{ color: p.fgMuted }}>{t.sure}</span>
-                  <button onClick={() => { onResetAll(); close(); }} style={{ ...mi, padding: 0, color: "#c0392b" }}>{t.yes}</button>
-                  <button onClick={() => setConfirmAll(false)} style={{ ...mi, padding: 0 }}>{t.no}</button>
-                </div>
-              : <button onClick={() => setConfirmAll(true)} style={{ ...mi, color: "#c0392b" }}>{t.resetAll}</button>
-            }
+          <div ref={menuRef} style={{ position: "fixed", zIndex: 50, background: p.menuBg, border: `1px solid ${p.menuBorder}`, left: menuPosition?.left ?? menu.x, top: menuPosition?.top ?? menu.y, fontSize: 13, minWidth: 150, width: editing ? "min(320px, calc(100vw - 16px))" : undefined, maxWidth: "calc(100vw - 16px)", maxHeight: "calc(100vh - 16px)", overflowY: "auto", color: p.fg }}>
+            {editDraft !== null ? <form onSubmit={event => {
+              event.preventDefault();
+              const line = editDraft.trim();
+              if (line && onEdit(rk, line, editSeparator)) close();
+            }} style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+              <textarea autoFocus rows={3} required value={editDraft} onChange={event => setEditDraft(event.target.value)}
+                style={{ boxSizing: "border-box", width: "100%", padding: 8, resize: "vertical", color: p.fg, background: p.bg, border: `1px solid ${p.fgVeryMuted}`, font: "inherit" }} />
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" onClick={close} style={{ ...mi, width: "auto", padding: "8px 12px" }}>{t.cancel}</button>
+                <button type="submit" style={{ ...mi, width: "auto", padding: "8px 12px" }}>{t.ok}</button>
+              </div>
+            </form> : <>
+              <button onClick={() => setEditDraft(editText)} style={mi}>{t.edit}</button>
+              <div style={{ borderTop: `1px solid ${p.divider}` }} />
+              <button onClick={() => { void copyLine(); }} style={mi}>{t.copyLine}</button>
+              <div style={{ borderTop: `1px solid ${p.divider}` }} />
+              <button onClick={() => { onDec(rk); close(); }} style={mi}>−1</button>
+              <button onClick={() => { onReset(rk); close(); }} style={mi}>{t.resetThis}</button>
+              <div style={{ borderTop: `1px solid ${p.divider}` }} />
+              {confirmAll
+                ? <div style={{ padding: "6px 16px", display: "flex", gap: 8, alignItems: "center" }}>
+                    <span style={{ color: p.fgMuted }}>{t.sure}</span>
+                    <button onClick={() => { onResetAll(); close(); }} style={{ ...mi, padding: 0, color: "#c0392b" }}>{t.yes}</button>
+                    <button onClick={() => setConfirmAll(false)} style={{ ...mi, padding: 0 }}>{t.no}</button>
+                  </div>
+                : <button onClick={() => setConfirmAll(true)} style={{ ...mi, color: "#c0392b" }}>{t.resetAll}</button>
+              }
+            </>}
           </div>
         </>
       )}
@@ -1502,6 +1549,65 @@ export default function VocabPage() {
       return { ...lesson, wordsText: setLineComplexity(lesson.wordsText, id, Math.max(0, change(word.complexity))) };
     });
   };
+  const editWord = (lineKey: string, editedLine: string, separator: string): boolean => {
+    const separatorIndex = editedLine.indexOf(separator);
+    if (separatorIndex <= 0) return false;
+    const displayedFirst = editedLine.slice(0, separatorIndex).trim().replace(/\r?\n/g, "<br>");
+    const displayedSecond = editedLine.slice(separatorIndex + separator.length).trim().replace(/\r?\n/g, "<br>");
+    if (!displayedFirst || !displayedSecond) return false;
+    const word = words.find(candidate => (candidate.key ?? String(candidate.id)) === lineKey);
+    if (!word) return false;
+    const canonicalFirst = inverted ? displayedSecond : displayedFirst;
+    const canonicalSecond = inverted ? displayedFirst : displayedSecond;
+    let targetLessonId = activeLesson.id;
+    let targetLineId = word.id;
+    let sourceFirst = canonicalFirst;
+    let sourceSecond = canonicalSecond;
+    if (isComplexLesson) {
+      if (!word.sourceLessonId || word.sourceLineId === undefined) return false;
+      const sourceLesson = lessonState.lessons.find(lesson => lesson.id === word.sourceLessonId);
+      if (!sourceLesson) return false;
+      targetLessonId = sourceLesson.id;
+      targetLineId = word.sourceLineId;
+      if (isInverted(sourceLesson.wordsText) !== inverted) {
+        sourceFirst = canonicalSecond;
+        sourceSecond = canonicalFirst;
+      }
+    }
+    const oldKey = wordIdentity(word);
+    const newKey = word.key ?? canonicalFirst;
+    const oldAnswer = inverted ? word.russian : word.spanish;
+    const lineCount = Math.max(answerLines(oldAnswer).length, answerLines(displayedSecond).length);
+    setRevealed(current => {
+      const next = new Set(current);
+      for (const key of new Set([oldKey, newKey])) {
+        for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) next.delete(answerRevealKey(key, lineIndex));
+      }
+      return next;
+    });
+    setAllRevealed(false);
+    lastAutoRevealedKeyRef.current = null;
+    const updatedAt = Date.now();
+    setLessonState(state => ({
+      ...state,
+      lessons: state.lessons.map(lesson => lesson.id === targetLessonId
+        ? { ...lesson, updatedAt, wordsText: setLineWords(lesson.wordsText, targetLineId, sourceFirst, sourceSecond) }
+        : lesson),
+    }));
+    return true;
+  };
+  const editInfoForWord = (word: Word) => {
+    const sourceLesson = isComplexLesson
+      ? lessonState.lessons.find(lesson => lesson.id === word.sourceLessonId)
+      : activeLesson;
+    const sourceLineId = isComplexLesson ? word.sourceLineId : word.id;
+    const separator = sourceLesson && sourceLineId !== undefined
+      ? getLineSeparator(sourceLesson.wordsText, sourceLineId)
+      : "\t";
+    const first = inverted ? word.spanish : word.russian;
+    const second = inverted ? word.russian : word.spanish;
+    return { text: `${first}${separator}${second}`, separator };
+  };
   const inc = (key: string) => changeTap(key, value => value + 1);
   const dec = (key: string) => changeTap(key, value => value - 1);
   const reset = (key: string) => changeTap(key, () => 0);
@@ -2040,10 +2146,11 @@ export default function VocabPage() {
               const endsLinkedGroup = Boolean(word.joinWithPrevious && !nextWord?.joinWithPrevious);
               const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
               const borderBottom = endsLinkedGroup ? `1px solid ${p.fgMuted}` : undefined;
+              const editInfo = editInfoForWord(word);
               return <tr key={word.key ?? word.id} data-testid={`row-word-${word.id}`}>
                 <td style={{ ...cell, borderTop, borderBottom, paddingRight: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderPrompt(word)}</td>
                 <td style={{ ...cell, borderTop, borderBottom, textAlign: "center", padding: 0 }}>
-                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} rowPadding={settings.rowSpacing} fontSize={settings.fontSize} p={p} />
+                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} onEdit={editWord} editText={editInfo.text} editSeparator={editInfo.separator} rowPadding={settings.rowSpacing} fontSize={settings.fontSize} p={p} />
                 </td>
                 <td data-testid={`cell-spanish-${word.id}`} style={{ ...cell, borderTop, borderBottom, paddingLeft: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderAnswer(word)}</td>
               </tr>;
@@ -2058,12 +2165,13 @@ export default function VocabPage() {
             const endsLinkedGroup = Boolean(word.joinWithPrevious && !nextWord?.joinWithPrevious);
             const borderTop = startsNewGroup || startsLinkedGroup ? `1px solid ${p.fgMuted}` : cell.borderTop;
             const borderBottom = endsLinkedGroup ? `1px solid ${p.fgMuted}` : undefined;
+            const editInfo = editInfoForWord(word);
             return <div key={word.key ?? word.id} role="listitem" data-testid={`row-word-${word.id}`}
               style={{ padding: `${settings.rowSpacing / 2}px 0`, lineHeight: 1, borderTop, borderBottom, userSelect: "none", WebkitUserSelect: "none" }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
                 <div style={{ minWidth: 0, flex: "1 1 auto", color: p.fg, overflowWrap: "anywhere" }}>{renderPrompt(word)}</div>
                 <div style={{ flex: `0 0 ${Math.max(44, settings.fontSize * 1.4)}px` }}>
-                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} rowPadding={0} fontSize={settings.fontSize} p={p} touchTarget />
+                  <CounterCell rk={word.key ?? String(word.id)} count={word.complexity} onInc={inc} onDec={dec} onReset={reset} onResetAll={resetAll} onEdit={editWord} editText={editInfo.text} editSeparator={editInfo.separator} rowPadding={0} fontSize={settings.fontSize} p={p} touchTarget />
                 </div>
               </div>
               <div data-testid={`cell-spanish-${word.id}`} style={{ marginTop: brLineGap, marginLeft: "1em", color: p.fg, overflowWrap: "anywhere" }}>{renderAnswer(word)}</div>

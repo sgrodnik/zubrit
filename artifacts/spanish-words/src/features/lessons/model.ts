@@ -9,6 +9,26 @@ export function setLineComplexity(text: string, lineId: number, complexity: numb
   return lines.join("\n");
 }
 
+export function getLineSeparator(text: string, lineId: number): string {
+  const rawLine = text.split("\n")[lineId - 1] ?? "";
+  const line = rawLine.replace(/\r$/, "").replace(/\t\d+\s*$/, "");
+  return line.includes("\t") ? "\t" : line.includes(" — ") ? " — " : line.includes(" - ") ? " - " : "\t";
+}
+
+export function setLineWords(text: string, lineId: number, first: string, second: string): string {
+  const lines = text.split("\n");
+  const index = lineId - 1;
+  if (index < 0 || index >= lines.length) return text;
+  const rawLine = lines[index];
+  const lineEnding = rawLine.endsWith("\r") ? "\r" : "";
+  const line = lineEnding ? rawLine.slice(0, -1) : rawLine;
+  const complexity = line.match(/(\t\d+\s*)$/)?.[1] ?? "";
+  const content = complexity ? line.slice(0, -complexity.length) : line;
+  const separator = content.includes("\t") ? "\t" : content.includes(" — ") ? " — " : content.includes(" - ") ? " - " : "\t";
+  lines[index] = `${first.trim()}${separator}${second.trim()}${complexity}${lineEnding}`;
+  return lines.join("\n");
+}
+
 export function isInverted(text: string): boolean {
   return /^\s*#i\s*$/m.test(text);
 }
