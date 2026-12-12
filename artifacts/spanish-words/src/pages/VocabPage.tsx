@@ -58,7 +58,17 @@ function loadComplexLastStudiedAt(): number | undefined {
 }
 
 function wordIdentity(word: Word): string {
-  return word.key ?? word.russian;
+  return word.key ?? String(word.id);
+}
+
+function promptText(word: Word, inverted: boolean): string {
+  if (word.singleSided) return word.russian || word.spanish;
+  return inverted ? word.spanish : word.russian;
+}
+
+function answerText(word: Word, inverted: boolean): string {
+  if (word.singleSided) return "";
+  return inverted ? word.russian : word.spanish;
 }
 
 function answerLines(value: string): string[] {
@@ -84,6 +94,18 @@ function partialRevealParts(text: string, revealedLetters: number): { visible: s
     }
   }
   return { visible: characters.slice(0, end).join(""), hidden: characters.slice(end).join("") };
+}
+
+function revealTargetIsVisible(row: HTMLElement | null, line: HTMLElement | null): boolean {
+  if (!row) return false;
+  const viewportTop = 56;
+  const viewportBottom = window.innerHeight - 16;
+  const rowRect = row.getBoundingClientRect();
+  if (rowRect.height <= viewportBottom - viewportTop) {
+    return rowRect.top >= viewportTop && rowRect.bottom <= viewportBottom;
+  }
+  const lineRect = line?.getBoundingClientRect();
+  return Boolean(lineRect && lineRect.top >= viewportTop && lineRect.bottom <= viewportBottom);
 }
 
 function formatTimerDuration(totalSeconds: number): string {
@@ -349,6 +371,7 @@ const LANGUAGES = {
     hoursAgo: "ч назад",
     revealNextHint: "Пробел: открыть следующую строку ответа",
     revealNext: "Открыть следующую строку ответа",
+    scrollToCard: "Прокрутить к карточке",
     unrevealed: "Не раскрыто",
     autoScroll: "Автоматическая прокрутка",
     previousLesson: "Предыдущий урок",
@@ -443,6 +466,7 @@ const LANGUAGES = {
     hoursAgo: "h ago",
     revealNextHint: "Space: reveal the next answer line",
     revealNext: "Reveal the next answer line",
+    scrollToCard: "Scroll to card",
     unrevealed: "Unrevealed",
     autoScroll: "Automatic scrolling",
     previousLesson: "Previous lesson",
@@ -825,6 +849,8 @@ export default function VocabPage() {
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [partialReveals, setPartialReveals] = useState<Map<string, number>>(new Map());
   const [allRevealed, setAllRevealed] = useState(false);
+  const [nextRevealTargetVisible, setNextRevealTargetVisible] = useState(false);
+  const [scrollingRevealToken, setScrollingRevealToken] = useState<string | null>(null);
   const [revealButtonPosition, setRevealButtonPosition] = useState<{ left: number; top: number } | null>(() => {
     try {
       const position = JSON.parse(localStorage.getItem(REVEAL_BUTTON_POSITION_KEY) ?? "null");
@@ -952,6 +978,8 @@ export default function VocabPage() {
         setIsComplexLesson(false);
         setShowHome(true);
       }
+      cancelRevealScroll();
+      setScrollingRevealToken(null);
       lastAutoRevealedKeyRef.current = null;
       setSettingsOpen(false);
       setSourceRevealed(false);
@@ -1149,8 +1177,8 @@ export default function VocabPage() {
 
   const revealTargets = displayWords.flatMap(word => {
     const key = wordIdentity(word);
-    const answer = inverted ? word.russian : word.spanish;
-    return answerLines(answer).flatMap((line, lineIndex) => line.trim() ? [{ word, key, lineIndex, token: answerRevealKey(key, lineIndex) }] : []);
+    if (word.singleSided) return [{ word, key, lineIndex: 0, token: answerRevealKey(key, 0) }];
+    return answerLines(answerText(word, inverted)).flatMap((line, lineIndex) => line.trim() ? [{ word, key, lineIndex, token: answerRevealKey(key, lineIndex) }] : []);
   });
   let nextRevealTarget: (typeof revealTargets)[number] | undefined;
   if (revealTargets.length > 0) {
@@ -1167,7 +1195,8 @@ export default function VocabPage() {
     if (!nextRevealTarget) return false;
     lastAutoRevealedKeyRef.current = nextRevealTarget.token;
     const next = new Set(revealed);
-    answerLines(inverted ? nextRevealTarget.word.russian : nextRevealTarget.word.spanish).forEach((line, lineIndex) => {
+    if (nextRevealTarget.word.singleSided) next.add(nextRevealTarget.token);
+    else answerLines(answerText(nextRevealTarget.word, inverted)).forEach((line, lineIndex) => {
       if (lineIndex <= nextRevealTarget.lineIndex && line.trim()) {
         next.add(answerRevealKey(nextRevealTarget.key, lineIndex));
       }
@@ -1175,7 +1204,7 @@ export default function VocabPage() {
     setRevealed(next);
     setPartialReveals(current => {
       const remaining = new Map(current);
-      answerLines(inverted ? nextRevealTarget.word.russian : nextRevealTarget.word.spanish)
+      answerLines(answerText(nextRevealTarget.word, inverted))
         .forEach((_, lineIndex) => remaining.delete(answerRevealKey(nextRevealTarget.key, lineIndex)));
       return remaining;
     });
@@ -1231,19 +1260,16 @@ export default function VocabPage() {
   };
 
   const revealNextFromButton = () => {
-    if (!nextRevealTarget) return;
+    const target = nextRevealTarget;
+    if (!target || scrollingRevealToken === target.token) return;
     revealScrollInterruptedRef.current = false;
-    const { word } = nextRevealTarget;
+    const { word } = target;
     const row = document.querySelector<HTMLElement>(`[data-testid="row-word-${word.id}"]`);
     const wordIndex = displayWords.findIndex(item => item.id === word.id);
     const previousWord = wordIndex > 0 ? displayWords[wordIndex - 1] : undefined;
     const previousRow = previousWord
       ? document.querySelector<HTMLElement>(`[data-testid="row-word-${previousWord.id}"]`)
       : null;
-    const previousRowWasFullyVisible = previousRow === null || (() => {
-      const rect = previousRow.getBoundingClientRect();
-      return rect.top >= 56 && rect.bottom <= window.innerHeight - 16;
-    })();
     const limitScrollToKeepPreviousVisible = (delta: number) => {
       if (!previousRow) return Math.max(0, delta);
       const rect = previousRow.getBoundingClientRect();
@@ -1255,7 +1281,7 @@ export default function VocabPage() {
       const maxDelta = rect.top - viewportTop;
       return Math.max(0, Math.min(maxDelta, Math.max(minDelta, delta)));
     };
-    const lineIndex = nextRevealTarget.lineIndex;
+    const lineIndex = target.lineIndex;
     const line = row?.querySelector<HTMLElement>(`[data-reveal-line="${lineIndex}"]`);
     const revealSelectedLine = (scrollAfterReveal: boolean) => {
       if (!revealNext() || !scrollAfterReveal || !settings.autoScroll || !row || !line) return;
@@ -1284,22 +1310,24 @@ export default function VocabPage() {
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) requestAnimationFrame(finish);
       else fallbackTimer = window.setTimeout(finish, REVEAL_TRANSITION_MS + 50);
     };
-    if (!settings.autoScroll || !row || !line || (previousRow && !previousRowWasFullyVisible)) {
-      revealSelectedLine(false);
+    if (settings.autoScroll && row && line && !revealTargetIsVisible(row, line)) {
+      const viewportTop = 56;
+      const viewportBottom = window.innerHeight - 16;
+      const rowRect = row.getBoundingClientRect();
+      const scrollRect = rowRect.height <= viewportBottom - viewportTop
+        ? rowRect
+        : line.getBoundingClientRect();
+      const desiredDelta = scrollRect.top < viewportTop
+        ? scrollRect.top - viewportTop
+        : scrollRect.bottom - viewportBottom;
+      setScrollingRevealToken(target.token);
+      animateScrollTo(window.scrollY + desiredDelta, 2000,
+        () => setScrollingRevealToken(null),
+        () => setScrollingRevealToken(null));
       return;
     }
-    const lineRect = line.getBoundingClientRect();
-    const viewportTop = 56;
-    const viewportBottom = window.innerHeight - 16;
-    if (lineRect.top < viewportTop || lineRect.bottom > viewportBottom) {
-      const desiredDelta = lineRect.top < viewportTop
-        ? lineRect.top - viewportTop
-        : lineRect.bottom - viewportBottom;
-      const delta = limitScrollToKeepPreviousVisible(desiredDelta);
-      animateScrollTo(window.scrollY + delta, 2000, () => revealSelectedLine(false), () => revealSelectedLine(false));
-    } else {
-      revealSelectedLine(true);
-    }
+    setScrollingRevealToken(null);
+    revealSelectedLine(settings.autoScroll && Boolean(row && line));
   };
 
   const hasHiddenWords = nextRevealTarget !== undefined;
@@ -1357,11 +1385,28 @@ export default function VocabPage() {
       const scrollY = window.scrollY;
       scrollYRef.current = scrollY;
       setIsAtTop(current => current === (scrollY <= 1) ? current : scrollY <= 1);
+      const row = nextRevealTarget
+        ? document.querySelector<HTMLElement>(`[data-testid="row-word-${nextRevealTarget.word.id}"]`)
+        : null;
+      const line = row?.querySelector<HTMLElement>(`[data-reveal-line="${nextRevealTarget?.lineIndex}"]`) ?? null;
+      const isVisible = revealTargetIsVisible(row, line);
+      setNextRevealTargetVisible(current => current === isVisible ? current : isVisible);
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [nextRevealTarget?.token, displayWords, revealed, partialReveals]);
+
+  useEffect(() => {
+    if (scrollingRevealToken && scrollingRevealToken !== nextRevealTarget?.token) {
+      cancelRevealScroll();
+      setScrollingRevealToken(null);
+    }
+  }, [scrollingRevealToken, nextRevealTarget?.token, cancelRevealScroll]);
 
   useEffect(() => {
     const clampPosition = () => setRevealButtonPosition(position => position ? {
@@ -1424,6 +1469,8 @@ export default function VocabPage() {
   }, [createLessonOpen, lessonDetailsOpen]);
 
   const openLesson = (lessonId: string, replace = false) => {
+    cancelRevealScroll();
+    setScrollingRevealToken(null);
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
@@ -1449,6 +1496,8 @@ export default function VocabPage() {
   };
 
   const openHome = () => {
+    cancelRevealScroll();
+    setScrollingRevealToken(null);
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
@@ -1524,10 +1573,15 @@ export default function VocabPage() {
   const toggleReveal = (key: string, lineIndex: number) => {
     const word = displayWords.find(candidate => wordIdentity(candidate) === key);
     if (!word) return;
-    const lines = answerLines(inverted ? word.russian : word.spanish);
+    const lines = answerLines(answerText(word, inverted));
     const clickedToken = answerRevealKey(key, lineIndex);
     const next = new Set(revealed);
-    if (next.has(clickedToken)) {
+    if (word.singleSided) {
+      if (!next.has(clickedToken)) {
+        next.add(clickedToken);
+        setLastRevealAt(Date.now());
+      }
+    } else if (next.has(clickedToken)) {
       lines.forEach((_, index) => next.delete(answerRevealKey(key, index)));
     } else {
       lines.forEach((line, index) => {
@@ -1548,7 +1602,7 @@ export default function VocabPage() {
     const key = wordIdentity(word);
     const token = answerRevealKey(key, lineIndex);
     if (revealed.has(token)) return;
-    const line = answerLines(inverted ? word.russian : word.spanish)[lineIndex];
+    const line = answerLines(answerText(word, inverted))[lineIndex];
     if (line === undefined || !line.trim()) return;
     setLastRevealAt(Date.now());
     const totalLetters = Array.from(line).filter(character => /\p{L}/u.test(character)).length;
@@ -1614,15 +1668,22 @@ export default function VocabPage() {
     });
   };
   const editWord = (lineKey: string, editedLine: string, separator: string): boolean => {
-    const separatorIndex = editedLine.indexOf(separator);
-    if (separatorIndex <= 0) return false;
-    const displayedFirst = editedLine.slice(0, separatorIndex).trim().replace(/\r?\n/g, "<br>");
-    const displayedSecond = editedLine.slice(separatorIndex + separator.length).trim().replace(/\r?\n/g, "<br>");
-    if (!displayedFirst || !displayedSecond) return false;
     const word = words.find(candidate => (candidate.key ?? String(candidate.id)) === lineKey);
     if (!word) return false;
-    const canonicalFirst = inverted ? displayedSecond : displayedFirst;
-    const canonicalSecond = inverted ? displayedFirst : displayedSecond;
+    let displayedFirst: string;
+    let displayedSecond: string;
+    if (word.singleSided && !separator) {
+      displayedFirst = editedLine.trim().replace(/\r?\n/g, "<br>");
+      displayedSecond = "";
+    } else {
+      const separatorIndex = editedLine.indexOf(separator);
+      if (!separator || separatorIndex <= 0) return false;
+      displayedFirst = editedLine.slice(0, separatorIndex).trim().replace(/\r?\n/g, "<br>");
+      displayedSecond = editedLine.slice(separatorIndex + separator.length).trim().replace(/\r?\n/g, "<br>");
+    }
+    if (!displayedFirst || (!word.singleSided && !displayedSecond)) return false;
+    const canonicalFirst = word.singleSided ? displayedFirst : inverted ? displayedSecond : displayedFirst;
+    const canonicalSecond = word.singleSided ? "" : inverted ? displayedFirst : displayedSecond;
     let targetLessonId = activeLesson.id;
     let targetLineId = word.id;
     let sourceFirst = canonicalFirst;
@@ -1633,27 +1694,22 @@ export default function VocabPage() {
       if (!sourceLesson) return false;
       targetLessonId = sourceLesson.id;
       targetLineId = word.sourceLineId;
-      if (isInverted(sourceLesson.wordsText) !== inverted) {
+      if (!word.singleSided && isInverted(sourceLesson.wordsText) !== inverted) {
         sourceFirst = canonicalSecond;
         sourceSecond = canonicalFirst;
       }
     }
     const oldKey = wordIdentity(word);
-    const newKey = word.key ?? canonicalFirst;
-    const oldAnswer = inverted ? word.russian : word.spanish;
+    const oldAnswer = answerText(word, inverted);
     const lineCount = Math.max(answerLines(oldAnswer).length, answerLines(displayedSecond).length);
     setRevealed(current => {
       const next = new Set(current);
-      for (const key of new Set([oldKey, newKey])) {
-        for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) next.delete(answerRevealKey(key, lineIndex));
-      }
+      for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) next.delete(answerRevealKey(oldKey, lineIndex));
       return next;
     });
     setPartialReveals(current => {
       const next = new Map(current);
-      for (const key of new Set([oldKey, newKey])) {
-        for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) next.delete(answerRevealKey(key, lineIndex));
-      }
+      for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) next.delete(answerRevealKey(oldKey, lineIndex));
       return next;
     });
     setAllRevealed(false);
@@ -1675,8 +1731,9 @@ export default function VocabPage() {
     const separator = sourceLesson && sourceLineId !== undefined
       ? getLineSeparator(sourceLesson.wordsText, sourceLineId)
       : "\t";
-    const first = inverted ? word.spanish : word.russian;
-    const second = inverted ? word.russian : word.spanish;
+    if (word.singleSided) return { text: promptText(word, inverted), separator: "" };
+    const first = promptText(word, inverted);
+    const second = answerText(word, inverted);
     return { text: `${first}${separator}${second}`, separator };
   };
   const inc = (key: string) => changeTap(key, value => value + 1);
@@ -1777,8 +1834,8 @@ export default function VocabPage() {
   };
   const renderPrompt = (word: Word) => {
     const key = wordIdentity(word);
-    const answer = answerLines(inverted ? word.russian : word.spanish);
-    return answerLines(inverted ? word.spanish : word.russian).map((line, lineIndex, lines) => {
+    const answer = answerLines(answerText(word, inverted));
+    return answerLines(promptText(word, inverted)).map((line, lineIndex, lines) => {
       const canRevealLetter = Boolean(answer[lineIndex]?.trim()) && !revealed.has(answerRevealKey(key, lineIndex));
       return <span key={lineIndex} role={canRevealLetter ? "button" : undefined} tabIndex={canRevealLetter ? 0 : undefined}
         onClick={canRevealLetter ? () => revealOneLetter(word, lineIndex) : undefined}
@@ -1795,20 +1852,24 @@ export default function VocabPage() {
   };
   const renderAnswer = (word: Word) => {
     const key = wordIdentity(word);
+    const lines = word.singleSided ? [""] : answerLines(answerText(word, inverted));
     return <div className="answer-reveal" style={{ display: "flex", flexDirection: "column", gap: brLineGap }}>
-      {answerLines(inverted ? word.russian : word.spanish).map((line, lineIndex) => {
+      {lines.map((line, lineIndex) => {
         const lineToken = answerRevealKey(key, lineIndex);
         const isLineRevealed = revealed.has(lineToken);
         const partialCount = partialReveals.get(lineToken) ?? 0;
         const isPartiallyRevealed = !isLineRevealed && partialCount > 0;
         const isLineOpen = isLineRevealed || isPartiallyRevealed;
         const partial = isPartiallyRevealed ? partialRevealParts(line, partialCount) : null;
-        const hasText = Boolean(line.trim());
+        const hasText = Boolean(line.trim()) || word.singleSided === true;
+        const canClick = hasText && (!word.singleSided || !isLineOpen);
         return <div key={lineIndex} data-reveal-line={lineIndex}
           className={`answer-reveal__line${isLineOpen ? " is-open" : ""}`}
-          onClick={hasText ? () => toggleReveal(key, lineIndex) : undefined}
-          style={{ cursor: hasText ? "pointer" : "default" }}>
-          {hasText && !isLineOpen && <span className="answer-reveal__placeholder" aria-hidden="true" style={{ background: p.placeholder, borderRadius: 2 }} />}
+          onClick={canClick ? () => toggleReveal(key, lineIndex) : undefined}
+          style={{ cursor: canClick ? "pointer" : "default" }}>
+          {hasText && !isLineOpen && <span className="answer-reveal__placeholder" aria-hidden="true" style={word.singleSided
+            ? { background: "none", borderBottom: `1px dashed ${p.fgVeryMuted}`, borderRadius: 0, height: "0.6em" }
+            : { background: p.placeholder, borderRadius: 2 }} />}
           <span className="answer-reveal__content" aria-hidden={!isLineOpen}>
             {isLineRevealed ? line : partial ? <>{partial.visible}{partial.hidden && <span aria-hidden="true" style={{ color: "transparent", background: p.placeholder, borderRadius: 2 }}>{partial.hidden}</span>}</> : line}
           </span>
@@ -1822,7 +1883,8 @@ export default function VocabPage() {
 
   const revealedCount = displayWords.filter(word => {
     const key = wordIdentity(word);
-    return answerLines(inverted ? word.russian : word.spanish).every((line, lineIndex) =>
+    if (word.singleSided) return revealed.has(answerRevealKey(key, 0));
+    return answerLines(answerText(word, inverted)).every((line, lineIndex) =>
       !line.trim() || revealed.has(answerRevealKey(key, lineIndex))
     );
   }).length;
@@ -1851,10 +1913,16 @@ export default function VocabPage() {
   const currentLessonIndex = sortedLessons.findIndex(lesson => lesson.id === activeLesson.id);
   const buttonOffersTop = settings.autoScroll && !isAtTop;
   const unrevealedCount = Math.max(0, totalCount - revealedCount);
-  const revealButtonActionLabel = hasHiddenWords ? t.revealNext : buttonOffersTop ? t.scrollToTop : t.restartReveals;
+  const isScrollingToReveal = scrollingRevealToken === nextRevealTarget?.token;
+  const shouldScrollToReveal = hasHiddenWords && settings.autoScroll && !nextRevealTargetVisible;
+  const revealButtonActionLabel = hasHiddenWords
+    ? isScrollingToReveal || shouldScrollToReveal ? t.scrollToCard : t.revealNext
+    : buttonOffersTop ? t.scrollToTop : t.restartReveals;
   const revealButtonLabel = `${revealButtonActionLabel} · ${t.unrevealed}: ${unrevealedCount}`;
-  const revealButtonIcon = hasHiddenWords ? "↓" : buttonOffersTop ? "↑" : "↻";
-  const revealButtonTitle = `${revealButtonLabel}${hasHiddenWords ? ` · ${t.revealNextHint}` : ""} · ${t.dragToMove}`;
+  const revealButtonIcon = hasHiddenWords
+    ? isScrollingToReveal || shouldScrollToReveal ? "↑" : "↓"
+    : buttonOffersTop ? "↑" : "↻";
+  const revealButtonTitle = `${revealButtonLabel}${hasHiddenWords && !isScrollingToReveal && !shouldScrollToReveal ? ` · ${t.revealNextHint}` : ""} · ${t.dragToMove}`;
 
   if (showHome) {
     const allHomeWords = lessonState.lessons.flatMap(lesson => parseWords(lesson.wordsText));

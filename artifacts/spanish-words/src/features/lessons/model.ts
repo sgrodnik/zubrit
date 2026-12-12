@@ -1,18 +1,57 @@
 import type { Word } from "./types";
 
+const WORD_SEPARATOR_PATTERN = /(\t| — | - )/g;
+const COMPLEXITY_SUFFIX_PATTERN = /(\t| — | - )[ ]*(\d+)\s*$/;
+
+function splitWordLine(value: string): { parts: string[]; separators: string[] } {
+  const parts: string[] = [];
+  const separators: string[] = [];
+  let start = 0;
+  for (const match of value.matchAll(WORD_SEPARATOR_PATTERN)) {
+    const separator = match[0];
+    const index = match.index ?? 0;
+    parts.push(value.slice(start, index));
+    separators.push(separator);
+    start = index + separator.length;
+  }
+  parts.push(value.slice(start));
+  return { parts, separators };
+}
+
+function complexitySuffix(line: string): RegExpExecArray | null {
+  const match = COMPLEXITY_SUFFIX_PATTERN.exec(line);
+  if (!match) return null;
+  const prefix = line.slice(0, match.index);
+  const { parts } = splitWordLine(prefix);
+  const singleCardMarker = parts.length === 2 && !parts[1].trim() && match[1] === "\t";
+  return parts.length >= 2 || singleCardMarker ? match : null;
+}
+
+function withoutComplexitySuffix(line: string): string {
+  const match = complexitySuffix(line);
+  return match ? line.slice(0, match.index) : line;
+}
+
 export function setLineComplexity(text: string, lineId: number, complexity: number): string {
   const lines = text.split("\n");
   const index = lineId - 1;
   if (index < 0 || index >= lines.length) return text;
-  const content = lines[index].replace(/\t\d+\s*$/, "");
-  lines[index] = complexity > 0 ? `${content}\t${complexity}` : content;
+  const rawLine = lines[index];
+  const lineEnding = rawLine.endsWith("\r") ? "\r" : "";
+  const line = lineEnding ? rawLine.slice(0, -1) : rawLine;
+  const content = withoutComplexitySuffix(line);
+  const { parts } = splitWordLine(content);
+  const isSingleCard = parts.length === 1 || (parts.length === 2 && !parts[1].trim());
+  const baseContent = parts.length === 2 && !parts[1].trim() ? parts[0] : content;
+  const suffix = complexity > 0 ? `${isSingleCard ? "\t\t" : "\t"}${complexity}` : "";
+  lines[index] = `${baseContent}${suffix}${lineEnding}`;
   return lines.join("\n");
 }
 
 export function getLineSeparator(text: string, lineId: number): string {
   const rawLine = text.split("\n")[lineId - 1] ?? "";
-  const line = rawLine.replace(/\r$/, "").replace(/\t\d+\s*$/, "");
-  return line.includes("\t") ? "\t" : line.includes(" — ") ? " — " : line.includes(" - ") ? " - " : "\t";
+  const line = withoutComplexitySuffix(rawLine.replace(/\r$/, ""));
+  return splitWordLine(line).separators[0] ?? "\t";
 }
 
 export function setLineWords(text: string, lineId: number, first: string, second: string): string {
@@ -22,10 +61,16 @@ export function setLineWords(text: string, lineId: number, first: string, second
   const rawLine = lines[index];
   const lineEnding = rawLine.endsWith("\r") ? "\r" : "";
   const line = lineEnding ? rawLine.slice(0, -1) : rawLine;
-  const complexity = line.match(/(\t\d+\s*)$/)?.[1] ?? "";
-  const content = complexity ? line.slice(0, -complexity.length) : line;
-  const separator = content.includes("\t") ? "\t" : content.includes(" — ") ? " — " : content.includes(" - ") ? " - " : "\t";
-  lines[index] = `${first.trim()}${separator}${second.trim()}${complexity}${lineEnding}`;
+  const complexityMatch = complexitySuffix(line);
+  const complexity = complexityMatch ? line.slice(complexityMatch.index) : "";
+  const content = complexity ? line.slice(0, complexityMatch!.index) : line;
+  const { parts, separators } = splitWordLine(withoutComplexitySuffix(content));
+  const isSingleCardMarker = Boolean(complexity && parts.length === 2 && !parts[1].trim());
+  const separator = separators[0] ?? "\t";
+  const trimmedFirst = first.trim();
+  const trimmedSecond = second.trim();
+  const secondField = trimmedSecond ? `${separator}${trimmedSecond}` : isSingleCardMarker ? "\t" : "";
+  lines[index] = `${trimmedFirst}${secondField}${complexity}${lineEnding}`;
   return lines.join("\n");
 }
 
@@ -68,22 +113,24 @@ export function parseWords(text: string): Word[] {
       joinNext = words.length > 0;
       continue;
     }
-    const content = line.replace(/\t\d+\s*$/, "");
-    let parts: string[] = [];
-    if (content.includes("\t")) parts = content.split("\t");
-    else if (content.includes(" — ")) parts = content.split(" — ");
-    else if (content.includes(" - ")) parts = content.split(" - ");
-    else continue;
+    if (/^#/.test(line)) continue;
+    const suffix = complexitySuffix(line);
+    const complexity = suffix ? Number(suffix[2]) : 0;
+    const content = withoutComplexitySuffix(line);
+    const { parts, separators } = splitWordLine(content);
     const russian = parts[0]?.trim();
-    const spanish = parts[1]?.trim();
-    const complexity = Number(line.match(/\t(\d+)\s*$/)?.[1] ?? 0);
-    if (!russian || !spanish) continue;
+    const spanish = parts.length > 1
+      ? parts.slice(2).reduce((answer, part, partIndex) => `${answer}${separators[partIndex + 1]}${part.trim()}`, parts[1].trim())
+      : "";
+    const singleSidedMarker = Boolean(suffix && parts.length === 2 && !parts[1].trim());
+    if (!russian || (parts.length > 1 && !spanish && !singleSidedMarker)) continue;
+    const singleSided = parts.length === 1 || singleSidedMarker;
     const joinWithPrevious = joinNext && words.length > 0;
     if (joinWithPrevious) group = words[words.length - 1].group;
     else if (separatorPending) group++;
     separatorPending = false;
     joinNext = false;
-    words.push({ id: index + 1, russian, spanish, complexity, group, ...(joinWithPrevious ? { joinWithPrevious: true } : {}) });
+    words.push({ id: index + 1, russian, spanish, complexity, group, ...(singleSided ? { singleSided: true } : {}), ...(joinWithPrevious ? { joinWithPrevious: true } : {}) });
   }
   return words;
 }

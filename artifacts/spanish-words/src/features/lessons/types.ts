@@ -18,6 +18,7 @@ export interface Word {
   complexity: number;
   group: number;
   joinWithPrevious?: boolean;
+  singleSided?: boolean;
   key?: string;
   sourceLessonId?: string;
   sourceLineId?: number;
