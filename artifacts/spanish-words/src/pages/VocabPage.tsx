@@ -3,6 +3,7 @@ import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
+import { GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, readGitHubBackup, writeGitHubBackup } from "../features/lessons/githubBackup";
 
 const CHANGELOG_ENTRIES = changelogMarkdown.split("\n").flatMap(line => {
   const match = line.match(/^- \*\*(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)\*\* · \*\*(\d{4}-\d{2}-\d{2})\*\* — (.+)$/);
@@ -356,6 +357,16 @@ const LANGUAGES = {
     importData: "Импорт данных",
     exportShort: "Экспорт",
     importShort: "Импорт",
+    githubBackup: "GitHub",
+    githubToken: "Токен GitHub",
+    githubTokenHint: "Fine-grained token: only zubrit-backup, Contents read/write",
+    githubTokenLink: "Создать токен",
+    githubLoad: "Загрузить из GitHub",
+    githubSave: "Сохранить в GitHub",
+    githubTokenSaved: "Токен сохранён в этом браузере",
+    githubLoadSuccess: "Данные загружены из GitHub",
+    githubSaveSuccess: "Резервная копия сохранена в GitHub",
+    githubFailure: "Ошибка GitHub: {message}",
     lessonDetails: "Детали урока",
     details: "Детали",
     deleteLesson: "Удалить",
@@ -452,6 +463,16 @@ const LANGUAGES = {
     importData: "Import data",
     exportShort: "Export",
     importShort: "Import",
+    githubBackup: "GitHub",
+    githubToken: "GitHub token",
+    githubTokenHint: "Fine-grained token: only zubrit-backup, Contents read/write",
+    githubTokenLink: "Create token",
+    githubLoad: "Load from GitHub",
+    githubSave: "Save to GitHub",
+    githubTokenSaved: "Token saved in this browser",
+    githubLoadSuccess: "Loaded backup from GitHub",
+    githubSaveSuccess: "Backup saved to GitHub",
+    githubFailure: "GitHub error: {message}",
     lessonDetails: "Lesson details",
     details: "Details",
     deleteLesson: "Delete",
@@ -834,6 +855,10 @@ export default function VocabPage() {
   const [lessonDetailsOpen, setLessonDetailsOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [githubSyncOpen, setGithubSyncOpen] = useState(false);
+  const [githubTokenDraft, setGithubTokenDraft] = useState(() => localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "");
+  const [githubSyncBusy, setGithubSyncBusy] = useState(false);
+  const [githubSyncStatus, setGithubSyncStatus] = useState("");
   const [sourceRevealed, setSourceRevealed] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [timerNow, setTimerNow] = useState(() => Date.now());
@@ -1784,17 +1809,19 @@ export default function VocabPage() {
     }));
   };
 
+  const createBackup = () => ({
+    format: BACKUP_FORMAT,
+    version: BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    lessons: lessonState.lessons,
+    activeLessonId: activeLesson.id,
+    complexStudySecondsByDate,
+    complexLastStudiedAt,
+    settings,
+  });
+
   const exportData = () => {
-    const backup = {
-      format: BACKUP_FORMAT,
-      version: BACKUP_VERSION,
-      exportedAt: new Date().toISOString(),
-      lessons: lessonState.lessons,
-      activeLessonId: activeLesson.id,
-      complexStudySecondsByDate,
-      complexLastStudiedAt,
-      settings,
-    };
+    const backup = createBackup();
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -1806,7 +1833,7 @@ export default function VocabPage() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const importData = async (file: File) => {
+  const importData = async (file: File): Promise<boolean> => {
     try {
       const backup = JSON.parse(await file.text());
       if (backup?.format !== BACKUP_FORMAT || backup?.version !== BACKUP_VERSION || !Array.isArray(backup.lessons) || backup.lessons.length === 0) {
@@ -1832,7 +1859,7 @@ export default function VocabPage() {
           studySecondsByDate: normalizeStudySeconds(item.studySecondsByDate),
         };
       });
-      if (!window.confirm(t.importConfirm)) return;
+      if (!window.confirm(t.importConfirm)) return false;
       const activeId = lessons.some(lesson => lesson.id === backup.activeLessonId) ? backup.activeLessonId : lessons[0].id;
       setLessonState({ lessons, activeId });
       setComplexStudySecondsByDate(normalizeStudySeconds(backup.complexStudySecondsByDate));
@@ -1846,8 +1873,57 @@ export default function VocabPage() {
       setExcludeRevealedSnapshot(new Set());
       setFilterLevel(0);
       window.alert(t.importSuccess);
+      return true;
     } catch (error) {
       window.alert(error instanceof Error ? t.importFailure.replace("{message}", error.message) : t.importFailureUnknown);
+      return false;
+    }
+  };
+
+  const saveGitHubToken = () => {
+    const token = githubTokenDraft.trim();
+    if (token) localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
+    else localStorage.removeItem(GITHUB_BACKUP_TOKEN_KEY);
+    setGithubTokenDraft(token);
+    setGithubSyncStatus(t.githubTokenSaved);
+  };
+
+  const loadFromGitHub = async () => {
+    const token = githubTokenDraft.trim();
+    if (!token) { setGithubSyncStatus(t.githubFailure.replace("{message}", "Enter the token first.")); return; }
+    setGithubSyncBusy(true);
+    setGithubSyncStatus("");
+    try {
+      const remote = await readGitHubBackup(token);
+      const file = new File([JSON.stringify(remote.backup)], "zubrit-backup.json", { type: "application/json" });
+      if (await importData(file)) {
+        localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
+        localStorage.setItem(GITHUB_BACKUP_SHA_KEY, remote.sha);
+        setGithubSyncStatus(t.githubLoadSuccess);
+      }
+    } catch (error) {
+      setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
+    } finally {
+      setGithubSyncBusy(false);
+    }
+  };
+
+  const saveToGitHub = async () => {
+    const token = githubTokenDraft.trim();
+    if (!token) { setGithubSyncStatus(t.githubFailure.replace("{message}", "Enter the token first.")); return; }
+    setGithubSyncBusy(true);
+    setGithubSyncStatus("");
+    try {
+      const result = await writeGitHubBackup(token, createBackup(), localStorage.getItem(GITHUB_BACKUP_SHA_KEY));
+      localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
+      if (!result.cancelled) {
+        localStorage.setItem(GITHUB_BACKUP_SHA_KEY, result.sha);
+        setGithubSyncStatus(t.githubSaveSuccess);
+      }
+    } catch (error) {
+      setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
+    } finally {
+      setGithubSyncBusy(false);
     }
   };
 
@@ -1975,6 +2051,7 @@ export default function VocabPage() {
             <span style={{ fontSize: 13, color: p.fgMuted }}>{t.lesson}</span>
             <div style={{ display: "flex", alignItems: "center", gap: 12, whiteSpace: "nowrap" }}>
               <button type="button" onClick={() => { setNewLessonName(suggestedLessonName(activeLesson.name)); setCreateLessonOpen(true); }} style={lnk}>+ {t.newLesson}</button>
+              <button type="button" onClick={() => { setGithubSyncStatus(""); setGithubSyncOpen(true); }} style={lnk}>{t.githubBackup}</button>
               <button type="button" onClick={() => importInputRef.current?.click()} style={lnk}>{t.importShort}</button>
               <button type="button" onClick={exportData} style={lnk}>{t.exportShort}</button>
             </div>
@@ -1985,6 +2062,24 @@ export default function VocabPage() {
             input.value = "";
             if (file) void importData(file);
           }} />
+          {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
+            <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
+                <strong id="github-backup-title">{t.githubBackup}</strong>
+                <button type="button" onClick={() => setGithubSyncOpen(false)} disabled={githubSyncBusy} style={lnk}>{t.close}</button>
+              </div>
+              <label htmlFor="github-backup-token" style={{ display: "block", marginBottom: 6, fontSize: 13 }}>{t.githubToken}</label>
+              <input id="github-backup-token" type="password" autoComplete="off" value={githubTokenDraft} onChange={event => setGithubTokenDraft(event.target.value)} placeholder="github_pat_…" style={{ boxSizing: "border-box", width: "100%", padding: "9px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }} />
+              <div style={{ marginTop: 6, fontSize: 12, color: p.fgMuted }}>{t.githubTokenHint} · <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer" style={{ color: p.fg }}>{t.githubTokenLink}</a></div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+                <button type="button" onClick={saveGitHubToken} disabled={githubSyncBusy} style={lnk}>{t.save}</button>
+                <button type="button" onClick={() => void loadFromGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubLoad}</button>
+                <button type="button" onClick={() => void saveToGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubSave}</button>
+              </div>
+              {githubSyncBusy && <div role="status" style={{ marginTop: 10, fontSize: 12, color: p.fgMuted }}>…</div>}
+              {githubSyncStatus && <div role="status" style={{ marginTop: 10, fontSize: 12, color: p.fgMuted, overflowWrap: "anywhere" }}>{githubSyncStatus}</div>}
+            </section>
+          </div>}
           <section style={{ marginBottom: 18 }}>
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.activity} · {t.last30Days}</div>
             <DailyTotalsHistogram studySecondsByDate={allStudySecondsByDate} lessonCreatedOnDates={lessonCreatedOnDates} today={todayStudyDate} label={`${t.activity} · ${t.last30Days}`} minutesShort={t.minutesShort} lessonCreatedLabel={t.lessonCreated} locale={getLang() === "ru" ? "ru-RU" : "en-US"} color={p.fgMuted} mutedColor={p.fgVeryMuted} dotColor={p.fg} backgroundColor={p.bg} />
