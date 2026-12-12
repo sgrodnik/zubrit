@@ -71,6 +71,14 @@ function answerText(word: Word, inverted: boolean): string {
   return inverted ? word.russian : word.spanish;
 }
 
+function isWordFullyRevealed(word: Word, revealed: Set<string>, inverted: boolean): boolean {
+  const key = wordIdentity(word);
+  if (word.singleSided) return revealed.has(answerRevealKey(key, 0));
+  return answerLines(answerText(word, inverted)).every((line, lineIndex) =>
+    !line.trim() || revealed.has(answerRevealKey(key, lineIndex))
+  );
+}
+
 function answerLines(value: string): string[] {
   return value.split(/<br\s*\/?\s*>/i);
 }
@@ -372,6 +380,7 @@ const LANGUAGES = {
     revealNextHint: "Пробел: открыть следующую строку ответа",
     revealNext: "Открыть следующую строку ответа",
     scrollToCard: "Прокрутить к карточке",
+    isolateClosed: "Изолировать закрытые",
     unrevealed: "Не раскрыто",
     autoScroll: "Автоматическая прокрутка",
     previousLesson: "Предыдущий урок",
@@ -467,6 +476,7 @@ const LANGUAGES = {
     revealNextHint: "Space: reveal the next answer line",
     revealNext: "Reveal the next answer line",
     scrollToCard: "Scroll to card",
+    isolateClosed: "Isolate closed",
     unrevealed: "Unrevealed",
     autoScroll: "Automatic scrolling",
     previousLesson: "Previous lesson",
@@ -851,6 +861,8 @@ export default function VocabPage() {
   const [allRevealed, setAllRevealed] = useState(false);
   const [nextRevealTargetVisible, setNextRevealTargetVisible] = useState(false);
   const [scrollingRevealToken, setScrollingRevealToken] = useState<string | null>(null);
+  const [excludeRevealed, setExcludeRevealed] = useState(false);
+  const [excludeRevealedSnapshot, setExcludeRevealedSnapshot] = useState<Set<string>>(new Set());
   const [revealButtonPosition, setRevealButtonPosition] = useState<{ left: number; top: number } | null>(() => {
     try {
       const position = JSON.parse(localStorage.getItem(REVEAL_BUTTON_POSITION_KEY) ?? "null");
@@ -986,6 +998,8 @@ export default function VocabPage() {
       setRevealed(new Set());
       setPartialReveals(new Map());
       setAllRevealed(false);
+      setExcludeRevealed(false);
+      setExcludeRevealedSnapshot(new Set());
       setFilterLevel(lessonIdFromPath() === COMPLEX_LESSON_ID ? 1 : 0);
     };
     window.addEventListener("hashchange", syncRoute);
@@ -1150,9 +1164,15 @@ export default function VocabPage() {
       .sort((a, b) => direction * (a.word.complexity - b.word.complexity) || a.index - b.index)
       .map(({ word }) => word);
   }, [baseWords, isComplexLesson, randomize, settings.complexSort]);
-  const displayWords = useMemo(
+  const lessonDisplayWords = useMemo(
     () => activeFilterLevel === 0 ? orderedWords : orderedWords.filter(word => word.complexity >= activeFilterLevel),
     [orderedWords, activeFilterLevel]
+  );
+  const displayWords = useMemo(
+    () => excludeRevealed
+      ? lessonDisplayWords.filter(word => !excludeRevealedSnapshot.has(wordIdentity(word)))
+      : lessonDisplayWords,
+    [lessonDisplayWords, excludeRevealed, excludeRevealedSnapshot]
   );
 
   useLayoutEffect(() => {
@@ -1480,6 +1500,8 @@ export default function VocabPage() {
     setRevealed(new Set());
     setPartialReveals(new Map());
     setAllRevealed(false);
+    setExcludeRevealed(false);
+    setExcludeRevealedSnapshot(new Set());
     setFilterLevel(lessonId === COMPLEX_LESSON_ID ? 1 : 0);
     setShowHome(false);
   };
@@ -1501,6 +1523,8 @@ export default function VocabPage() {
     lastAutoRevealedKeyRef.current = null;
     setSettingsOpen(false);
     setSourceRevealed(false);
+    setExcludeRevealed(false);
+    setExcludeRevealedSnapshot(new Set());
     navigateTo(homePath());
     setIsComplexLesson(false);
     setShowHome(true);
@@ -1567,6 +1591,8 @@ export default function VocabPage() {
     setRevealed(new Set());
     setPartialReveals(new Map());
     setAllRevealed(false);
+    setExcludeRevealed(false);
+    setExcludeRevealedSnapshot(new Set());
     setFilterLevel(0);
   };
 
@@ -1816,6 +1842,8 @@ export default function VocabPage() {
       setRevealed(new Set());
       setPartialReveals(new Map());
       setAllRevealed(false);
+      setExcludeRevealed(false);
+      setExcludeRevealedSnapshot(new Set());
       setFilterLevel(0);
       window.alert(t.importSuccess);
     } catch (error) {
@@ -1881,15 +1909,18 @@ export default function VocabPage() {
   const lnk: React.CSSProperties = { background: "none", border: "none", cursor: "pointer", textDecoration: "underline", padding: 0, fontSize: 13, color: p.fg };
   const lbl: React.CSSProperties = { display: "flex", alignItems: "center", gap: "0.75rem", color: p.fg };
 
-  const revealedCount = displayWords.filter(word => {
-    const key = wordIdentity(word);
-    if (word.singleSided) return revealed.has(answerRevealKey(key, 0));
-    return answerLines(answerText(word, inverted)).every((line, lineIndex) =>
-      !line.trim() || revealed.has(answerRevealKey(key, lineIndex))
-    );
-  }).length;
+  const revealedCount = displayWords.filter(word => isWordFullyRevealed(word, revealed, inverted)).length;
   const totalCount = displayWords.length;
   const pct = totalCount > 0 ? Math.round((revealedCount / totalCount) * 100) : 0;
+  const isolateClosedCount = excludeRevealed
+    ? lessonDisplayWords.filter(word => !excludeRevealedSnapshot.has(wordIdentity(word))).length
+    : lessonDisplayWords.filter(word => !isWordFullyRevealed(word, revealed, inverted)).length;
+  const updateExcludeRevealed = (checked: boolean) => {
+    setExcludeRevealed(checked);
+    setExcludeRevealedSnapshot(checked
+      ? new Set(orderedWords.filter(word => isWordFullyRevealed(word, revealed, inverted)).map(wordIdentity))
+      : new Set());
+  };
   const todayStudyDate = studyDateKey(clockNow);
   const lessonStudySeconds = isComplexLesson
     ? complexStudySecondsByDate[todayStudyDate] ?? 0
@@ -2339,6 +2370,10 @@ export default function VocabPage() {
             </div>;
           })}
         </div>}
+        <label data-testid="exclude-revealed-filter" style={{ display: "inline-flex", alignItems: "center", gap: 8, marginTop: 16, color: p.fgMuted, cursor: "pointer" }}>
+          <input type="checkbox" checked={excludeRevealed} onChange={event => updateExcludeRevealed(event.target.checked)} />
+          {t.isolateClosed} ({isolateClosedCount})
+        </label>
         {!isComplexLesson && currentLessonIndex >= 0 && sortedLessons.length > 1 && <nav aria-label={`${t.nextLesson} / ${t.home} / ${t.previousLesson}`} style={{ display: "flex", flexDirection: "column", gap: 32, marginTop: 40 }}>
           {currentLessonIndex < sortedLessons.length - 1 && <section>
             <div style={{ color: p.fgMuted, fontSize: 12 }}>{t.nextLesson}</div>
