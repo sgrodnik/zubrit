@@ -4,7 +4,8 @@ import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
 import { BackupDiff } from "../features/lessons/BackupDiff";
-import { GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, readGitHubBackup, readGitHubBackupCommitDate, writeGitHubBackup } from "../features/lessons/githubBackup";
+import { BackupSummary } from "../features/lessons/BackupSummary";
+import { GITHUB_BACKUP_REPOSITORY_KEY, GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, listGitHubBackupRepositories, readGitHubBackup, readGitHubBackupCommitDate, type GitHubBackupRepository, writeGitHubBackup } from "../features/lessons/githubBackup";
 
 const CHANGELOG_ENTRIES = changelogMarkdown.split("\n").flatMap(line => {
   const match = line.match(/^- \*\*(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)\*\* · \*\*(\d{4}-\d{2}-\d{2})\*\* — (.+)$/);
@@ -166,6 +167,13 @@ function formatRelativeStudyTime(timestamp: number, now: number, t: { justNow: s
   if (elapsedHours < 24) return `${elapsedHours} ${t.hoursAgo}`;
   const elapsedDays = Math.floor(elapsedHours / 24);
   return elapsedDays === 1 ? t.yesterday : `${elapsedDays} ${t.daysAgo}`;
+}
+
+function formatRelativeGitHubTime(timestamp: number, now: number, t: { justNow: string; minutesAgo: string; hoursAgo: string; yesterday: string; daysAgo: string }, locale: string): string {
+  const relative = formatRelativeStudyTime(timestamp, now, t);
+  if (now - timestamp < 86_400_000) return relative;
+  const time = new Date(timestamp).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  return `${relative}, ${time}`;
 }
 
 function lessonStudySummary(lesson: Lesson, today: string, now: number, t: { minutesShort: string; today: string; yesterday: string; daysAgo: string; justNow: string; minutesAgo: string; hoursAgo: string }): string {
@@ -366,17 +374,27 @@ const LANGUAGES = {
     importShort: "Импорт",
     githubBackup: "GitHub",
     githubToken: "Токен GitHub",
-    githubTokenHint: "Fine-grained token: only zubrit-backup, Contents read/write",
+    githubTokenHint: "Токену нужны Contents: Read and write; выберите доступный репозиторий",
     githubTokenLink: "Создать токен",
     githubLoad: "Загрузить из GitHub",
     githubSave: "Сохранить в GitHub",
     githubTokenSaved: "Токен сохранён в этом браузере",
+    githubClear: "Очистить всё",
+    githubClearConfirm: "Удалить токен GitHub и сохранённый выбор репозитория из этого браузера?",
     githubLoadSuccess: "Данные загружены из GitHub",
     githubSaveSuccess: "Резервная копия сохранена в GitHub",
     githubFailure: "Ошибка GitHub: {message}",
     githubNoChanges: "Изменений нет",
     githubChecking: "Проверяю GitHub…",
     githubNoRemote: "Резервной копии в GitHub пока нет",
+    githubNoRepository: "Не найден репозиторий с правом записи",
+    githubChooseRepository: "Выберите репозиторий",
+    githubRepoLabel: "Репозиторий",
+    githubSummaryLocal: "Локально",
+    githubSummaryTime: "Учебное время",
+    githubSummaryLessons: "Уроки",
+    githubSummaryRecords: "Записи",
+    hoursShort: "ч",
     githubMatches: "Данные совпадают с GitHub",
     githubDiffers: "Локальные данные отличаются от GitHub",
     githubDiffPreview: "Локально → GitHub · красное — только локально, зелёное — только в GitHub",
@@ -484,17 +502,27 @@ const LANGUAGES = {
     importShort: "Import",
     githubBackup: "GitHub",
     githubToken: "GitHub token",
-    githubTokenHint: "Fine-grained token: only zubrit-backup, Contents read/write",
+    githubTokenHint: "Grant Contents: Read and write, then select an accessible repository",
     githubTokenLink: "Create token",
     githubLoad: "Load from GitHub",
     githubSave: "Save to GitHub",
     githubTokenSaved: "Token saved in this browser",
+    githubClear: "Clear all",
+    githubClearConfirm: "Remove the GitHub token and saved repository selection from this browser?",
     githubLoadSuccess: "Loaded backup from GitHub",
     githubSaveSuccess: "Backup saved to GitHub",
     githubFailure: "GitHub error: {message}",
     githubNoChanges: "No changes",
     githubChecking: "Checking GitHub…",
     githubNoRemote: "No backup in GitHub yet",
+    githubNoRepository: "No repository with write access found",
+    githubChooseRepository: "Choose a repository",
+    githubRepoLabel: "Repository",
+    githubSummaryLocal: "Local",
+    githubSummaryTime: "Study time",
+    githubSummaryLessons: "Lessons",
+    githubSummaryRecords: "Entries",
+    hoursShort: "h",
     githubMatches: "Data matches GitHub",
     githubDiffers: "Local data differs from GitHub",
     githubDiffPreview: "Local → GitHub · red is local-only, green is GitHub-only",
@@ -887,12 +915,14 @@ export default function VocabPage() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubSyncOpen, setGithubSyncOpen] = useState(false);
-  const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; before: string; after: string; backup: unknown; sha: string | null }>(null);
+  const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; before: string; after: string; backup: unknown; localBackup: unknown; remoteBackup: unknown; sha: string | null; repository: GitHubBackupRepository }>(null);
   const [githubTokenDraft, setGithubTokenDraft] = useState(() => localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "");
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
   const [githubSyncStatus, setGithubSyncStatus] = useState("");
   const [githubStatusRefresh, setGithubStatusRefresh] = useState(0);
-  const [githubStatus, setGithubStatus] = useState<{ kind: "checking" | "missing-token" | "missing-backup" | "same" | "different" | "error"; date?: string; message?: string; remoteBackup?: unknown }>({ kind: "checking" });
+  const [githubStatus, setGithubStatus] = useState<{ kind: "checking" | "missing-token" | "missing-repository" | "choose-repository" | "missing-backup" | "same" | "different" | "error"; date?: string; message?: string; remoteBackup?: unknown; repository?: GitHubBackupRepository }>({ kind: "checking" });
+  const [githubRepositoryOptions, setGithubRepositoryOptions] = useState<GitHubBackupRepository[]>([]);
+  const [githubRepository, setGithubRepository] = useState<GitHubBackupRepository | null>(null);
   const [sourceRevealed, setSourceRevealed] = useState(false);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [timerNow, setTimerNow] = useState(() => Date.now());
@@ -1923,18 +1953,34 @@ export default function VocabPage() {
     setGithubStatusRefresh(value => value + 1);
   };
 
+  const clearGitHubSettings = () => {
+    if (!window.confirm(t.githubClearConfirm)) return;
+    localStorage.removeItem(GITHUB_BACKUP_TOKEN_KEY);
+    localStorage.removeItem(GITHUB_BACKUP_REPOSITORY_KEY);
+    localStorage.removeItem(GITHUB_BACKUP_SHA_KEY);
+    setGithubTokenDraft("");
+    setGithubRepository(null);
+    setGithubRepositoryOptions([]);
+    setGithubPendingDiff(null);
+    setGithubSyncStatus("");
+    setGithubStatusRefresh(value => value + 1);
+  };
+
   const loadFromGitHub = async () => {
     const token = githubTokenDraft.trim();
     if (!token) { setGithubSyncStatus(t.githubFailure.replace("{message}", "Enter the token first.")); return; }
     setGithubSyncBusy(true);
     setGithubSyncStatus("");
     try {
-      const remote = await readGitHubBackup(token);
+      const repository = githubRepository;
+      if (!repository) throw new Error("Choose a GitHub repository first.");
+      const remote = await readGitHubBackup(token, repository);
       if (!remote) throw new Error("No backup found in GitHub.");
-      const before = backupDiffText(createBackup());
+      const localBackup = createBackup();
+      const before = backupDiffText(localBackup);
       const after = backupDiffText(remote.backup);
       if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
-      setGithubPendingDiff({ action: "load", before, after, backup: remote.backup, sha: remote.sha });
+      setGithubPendingDiff({ action: "load", before, after, backup: remote.backup, localBackup, remoteBackup: remote.backup, sha: remote.sha, repository });
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -1948,12 +1994,15 @@ export default function VocabPage() {
     setGithubSyncBusy(true);
     setGithubSyncStatus("");
     try {
+      const repository = githubRepository;
+      if (!repository) throw new Error("Choose a GitHub repository first.");
       const backup = createBackup();
-      const remote = await readGitHubBackup(token, true);
-      const before = remote ? backupDiffText(remote.backup) : "";
+      const remote = await readGitHubBackup(token, repository, true);
+      const remoteBackup = remote?.backup ?? {};
+      const before = remote ? backupDiffText(remoteBackup) : "";
       const after = backupDiffText(backup);
       if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
-      setGithubPendingDiff({ action: "save", before, after, backup, sha: remote?.sha ?? null });
+      setGithubPendingDiff({ action: "save", before, after, backup, localBackup: backup, remoteBackup, sha: remote?.sha ?? null, repository });
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -1976,7 +2025,7 @@ export default function VocabPage() {
           setGithubSyncStatus(t.githubLoadSuccess);
         }
       } else {
-        const result = await writeGitHubBackup(token, pending.backup, pending.sha);
+        const result = await writeGitHubBackup(token, pending.repository, pending.backup, pending.sha);
         localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
         if (!result.cancelled) {
           localStorage.setItem(GITHUB_BACKUP_SHA_KEY, result.sha);
@@ -1995,14 +2044,34 @@ export default function VocabPage() {
   useEffect(() => {
     if (!githubSyncOpen) return;
     const token = githubTokenDraft.trim();
-    if (!token) { setGithubStatus({ kind: "missing-token" }); return; }
+    if (!token) { setGithubRepository(null); setGithubRepositoryOptions([]); setGithubStatus({ kind: "missing-token" }); return; }
     let cancelled = false;
+    setGithubRepository(null);
+    setGithubRepositoryOptions([]);
     setGithubStatus({ kind: "checking" });
-    void Promise.all([readGitHubBackup(token, true), readGitHubBackupCommitDate(token)]).then(([remote, date]) => {
+    void listGitHubBackupRepositories(token).then(async repositories => {
       if (cancelled) return;
-      if (!remote) { setGithubStatus({ kind: "missing-backup" }); return; }
+      setGithubRepositoryOptions(repositories);
+      const savedName = localStorage.getItem(GITHUB_BACKUP_REPOSITORY_KEY);
+      let repository = repositories.find(item => item.fullName === savedName) ?? null;
+      if (!repository && repositories.length === 1) {
+        repository = repositories[0];
+        localStorage.setItem(GITHUB_BACKUP_REPOSITORY_KEY, repository.fullName);
+      }
+      if (!repository) {
+        setGithubRepository(null);
+        setGithubStatus({ kind: repositories.length ? "choose-repository" : "missing-repository" });
+        return;
+      }
+      setGithubRepository(repository);
+      const [remote, date] = await Promise.all([
+        readGitHubBackup(token, repository, true),
+        readGitHubBackupCommitDate(token, repository),
+      ]);
+      if (cancelled) return;
+      if (!remote) { setGithubStatus({ kind: "missing-backup", repository }); return; }
       const same = backupDiffText(createBackup()) === backupDiffText(remote.backup);
-      setGithubStatus({ kind: same ? "same" : "different", date: date ?? undefined, remoteBackup: remote.backup });
+      setGithubStatus({ kind: same ? "same" : "different", date: date ?? undefined, remoteBackup: remote.backup, repository });
     }).catch(error => {
       if (!cancelled) setGithubStatus({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     });
@@ -2151,6 +2220,7 @@ export default function VocabPage() {
                 <button type="button" onClick={() => { setGithubSyncOpen(false); setGithubPendingDiff(null); }} disabled={githubSyncBusy} style={lnk}>{t.close}</button>
               </div>
               {githubPendingDiff ? <>
+                <BackupSummary localBackup={githubPendingDiff.localBackup} remoteBackup={githubPendingDiff.remoteBackup} palette={p} labels={{ local: t.githubSummaryLocal, github: "GitHub", studyTime: t.githubSummaryTime, lessons: t.githubSummaryLessons, records: t.githubSummaryRecords, hours: t.hoursShort, minutes: t.minutesShort }} />
                 <BackupDiff before={githubPendingDiff.before} after={githubPendingDiff.after} palette={p} />
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 14 }}>
                   <button type="button" onClick={() => setGithubPendingDiff(null)} disabled={githubSyncBusy} style={lnk}>{t.cancel}</button>
@@ -2160,23 +2230,40 @@ export default function VocabPage() {
                 <div role="status" style={{ marginBottom: 12, fontSize: 13, color: p.fgMuted }}>
                   {githubStatus.kind === "checking" ? t.githubChecking
                     : githubStatus.kind === "missing-token" ? t.githubTokenMissing
-                      : githubStatus.kind === "missing-backup" ? t.githubNoRemote
+                      : githubStatus.kind === "missing-repository" ? t.githubNoRepository
+                        : githubStatus.kind === "choose-repository" ? t.githubChooseRepository
+                          : githubStatus.kind === "missing-backup" ? t.githubNoRemote
                         : githubStatus.kind === "same" ? t.githubMatches
                           : githubStatus.kind === "different" ? t.githubDiffers
                             : githubStatus.kind === "error" ? t.githubFailure.replace("{message}", githubStatus.message ?? "") : ""}
-                  {githubStatus.date && <div style={{ marginTop: 3 }}>{t.githubWritten}: {formatRelativeStudyTime(new Date(githubStatus.date).getTime(), clockNow, t)}</div>}
+                  {githubStatus.repository && <div style={{ marginTop: 3 }}><a href={githubStatus.repository.url} target="_blank" rel="noreferrer" style={{ color: p.fg }}>{githubStatus.repository.fullName}</a></div>}
+                  {githubStatus.date && <div style={{ marginTop: 3 }}>{t.githubWritten}: {formatRelativeGitHubTime(new Date(githubStatus.date).getTime(), clockNow, t, getLang() === "ru" ? "ru-RU" : "en-US")}</div>}
                 </div>
                 {githubStatus.kind === "different" && githubStatus.remoteBackup !== undefined && <div style={{ marginBottom: 12 }}>
                   <div style={{ marginBottom: 6, fontSize: 12, color: p.fgMuted }}>{t.githubDiffPreview}</div>
+                  <BackupSummary localBackup={createBackup()} remoteBackup={githubStatus.remoteBackup} palette={p} labels={{ local: t.githubSummaryLocal, github: "GitHub", studyTime: t.githubSummaryTime, lessons: t.githubSummaryLessons, records: t.githubSummaryRecords, hours: t.hoursShort, minutes: t.minutesShort }} />
                   <BackupDiff before={backupDiffText(createBackup())} after={backupDiffText(githubStatus.remoteBackup)} palette={p} maxHeight="30vh" />
                 </div>}
+                {githubRepositoryOptions.length > 1 && <label style={{ display: "block", marginBottom: 10, fontSize: 13 }}>
+                  <span style={{ display: "block", marginBottom: 5 }}>{t.githubRepoLabel}</span>
+                  <select value={githubRepository?.fullName ?? ""} onChange={event => {
+                    const selected = githubRepositoryOptions.find(item => item.fullName === event.target.value) ?? null;
+                    setGithubRepository(selected);
+                    if (selected) localStorage.setItem(GITHUB_BACKUP_REPOSITORY_KEY, selected.fullName);
+                    setGithubStatusRefresh(value => value + 1);
+                  }} style={{ boxSizing: "border-box", width: "100%", padding: "8px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }}>
+                    <option value="">{t.githubChooseRepository}</option>
+                    {githubRepositoryOptions.map(repository => <option key={repository.fullName} value={repository.fullName}>{repository.fullName}</option>)}
+                  </select>
+                </label>}
                 <label htmlFor="github-backup-token" style={{ display: "block", marginBottom: 6, fontSize: 13 }}>{t.githubToken}</label>
-                <input id="github-backup-token" type="password" autoComplete="off" value={githubTokenDraft} onChange={event => setGithubTokenDraft(event.target.value)} placeholder="github_pat_…" style={{ boxSizing: "border-box", width: "100%", padding: "9px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }} />
+                <input id="github-backup-token" type="password" autoComplete="off" value={githubTokenDraft} onChange={event => { setGithubTokenDraft(event.target.value); setGithubRepository(null); setGithubRepositoryOptions([]); setGithubStatus({ kind: "missing-token" }); }} placeholder="github_pat_…" style={{ boxSizing: "border-box", width: "100%", padding: "9px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }} />
                 <div style={{ marginTop: 6, fontSize: 12, color: p.fgMuted }}>{t.githubTokenHint} · <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer" style={{ color: p.fg }}>{t.githubTokenLink}</a></div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
-                  <button type="button" onClick={saveGitHubToken} disabled={githubSyncBusy} style={lnk}>{t.save}</button>
-                  <button type="button" onClick={() => void loadFromGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubLoad}</button>
-                  <button type="button" onClick={() => void saveToGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubSave}</button>
+                  {githubTokenDraft.trim() && githubTokenDraft.trim() !== (localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "") && <button type="button" onClick={saveGitHubToken} disabled={githubSyncBusy} style={lnk}>{t.save}</button>}
+                  <button type="button" onClick={clearGitHubSettings} disabled={githubSyncBusy} style={lnk}>{t.githubClear}</button>
+                  <button type="button" onClick={() => void loadFromGitHub()} disabled={githubSyncBusy || !githubRepository} style={lnk}>{t.githubLoad}</button>
+                  <button type="button" onClick={() => void saveToGitHub()} disabled={githubSyncBusy || !githubRepository} style={lnk}>{t.githubSave}</button>
                 </div>
               </>}
               {githubSyncBusy && <div role="status" style={{ marginTop: 10, fontSize: 12, color: p.fgMuted }}>…</div>}
