@@ -47,6 +47,14 @@ export async function readGitHubBackup(token: string, allowMissing = false): Pro
   return { backup: JSON.parse(decodeContent(file.content)), sha: file.sha };
 }
 
+export async function readGitHubBackupCommitDate(token: string): Promise<string | null> {
+  const url = `https://api.github.com/repos/${OWNER}/${REPOSITORY}/commits?path=${encodeURIComponent(FILE_PATH)}&per_page=1`;
+  const response = await fetch(url, { headers: headers(token) });
+  if (!response.ok) throw await responseError(response, "Reading backup date");
+  const commits = await response.json();
+  return commits[0]?.commit?.committer?.date ?? commits[0]?.commit?.author?.date ?? null;
+}
+
 export async function writeGitHubBackup(
   token: string,
   backup: unknown,

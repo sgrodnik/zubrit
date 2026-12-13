@@ -4,6 +4,10 @@ type InlinePart = { value: string; added?: boolean; removed?: boolean };
 type DiffLine = { type: "context" | "added" | "removed"; value: string; inline?: InlinePart[] };
 type DisplayLine = DiffLine | { type: "omitted"; count: number };
 
+function visualizeEscapedNewlines(value: string): string {
+  return value.replace(/(^|[^\\])\\n/g, "$1\n");
+}
+
 function lineDiff(before: string, after: string): DiffLine[] {
   const parts = diffArrays(before ? before.split("\n") : [], after ? after.split("\n") : []);
   const lines: DiffLine[] = [];
@@ -60,16 +64,17 @@ function hunks(lines: DiffLine[], context = 3): DisplayLine[] {
   return result;
 }
 
-export function BackupDiff({ before, after, palette }: {
+export function BackupDiff({ before, after, palette, maxHeight = "55vh" }: {
   before: string;
   after: string;
   palette: { fg: string; fgMuted: string; divider: string };
+  maxHeight?: string;
 }) {
   const rows = hunks(lineDiff(before, after));
   if (!rows.length) return <div style={{ padding: 12, color: palette.fgMuted }}>No changes</div>;
   let oldNumber = 1;
   let newNumber = 1;
-  return <div style={{ maxHeight: "55vh", overflow: "auto", border: `1px solid ${palette.divider}`, borderRadius: 6, font: "12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace" }}>
+  return <div style={{ maxHeight, overflow: "auto", border: `1px solid ${palette.divider}`, borderRadius: 6, font: "12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace" }}>
     {rows.map((line, index) => {
       if (line.type === "omitted") {
         oldNumber += line.count;
@@ -83,7 +88,7 @@ export function BackupDiff({ before, after, palette }: {
       return <div key={`l${index}`} style={{ display: "grid", gridTemplateColumns: "4ch 2ch minmax(0, 1fr)", padding: "0 6px", whiteSpace: "pre", color: palette.fg, background }}>
         <span style={{ color: palette.fgMuted, textAlign: "right", userSelect: "none" }}>{current}</span>
         <span style={{ userSelect: "none" }}>{marker}</span>
-        <span>{parts ? parts.map((part, partIndex) => <span key={partIndex} style={{ background: part.added ? "rgba(34, 160, 70, .32)" : part.removed ? "rgba(210, 55, 50, .32)" : undefined, fontWeight: part.added || part.removed ? 600 : undefined }}>{part.value}</span>) : line.value}</span>
+        <span>{parts ? parts.map((part, partIndex) => <span key={partIndex} style={{ background: part.added ? "rgba(34, 160, 70, .32)" : part.removed ? "rgba(210, 55, 50, .32)" : undefined, fontWeight: part.added || part.removed ? 600 : undefined }}>{visualizeEscapedNewlines(part.value)}</span>) : visualizeEscapedNewlines(line.value)}</span>
       </div>;
     })}
   </div>;
