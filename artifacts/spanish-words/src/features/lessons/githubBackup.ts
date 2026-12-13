@@ -39,8 +39,9 @@ function encodeContent(content: string): string {
   return btoa(binary);
 }
 
-export async function readGitHubBackup(token: string): Promise<{ backup: unknown; sha: string }> {
+export async function readGitHubBackup(token: string, allowMissing = false): Promise<{ backup: unknown; sha: string } | null> {
   const response = await fetch(`${API_URL}?ref=main`, { headers: headers(token) });
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) throw await responseError(response, "Reading backup");
   const file = await response.json();
   return { backup: JSON.parse(decodeContent(file.content)), sha: file.sha };

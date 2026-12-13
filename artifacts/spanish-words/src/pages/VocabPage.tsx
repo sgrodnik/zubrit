@@ -3,6 +3,7 @@ import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
+import { BackupDiff } from "../features/lessons/BackupDiff";
 import { GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, readGitHubBackup, writeGitHubBackup } from "../features/lessons/githubBackup";
 
 const CHANGELOG_ENTRIES = changelogMarkdown.split("\n").flatMap(line => {
@@ -25,6 +26,12 @@ const IDLE_TIMEOUT_MS = 10_000;
 const MIN_STUDY_SESSION_MS = 10_000;
 const MIN_VISIBLE_STUDY_SECONDS = 30;
 const REVEAL_TRANSITION_MS = 180;
+
+function backupDiffText(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return JSON.stringify(value ?? {}, null, 2);
+  const { exportedAt: _exportedAt, ...data } = value as Record<string, unknown>;
+  return JSON.stringify(data, null, 2);
+}
 
 function studyDateKey(timestamp: number): string {
   const date = new Date(timestamp);
@@ -367,6 +374,11 @@ const LANGUAGES = {
     githubLoadSuccess: "Данные загружены из GitHub",
     githubSaveSuccess: "Резервная копия сохранена в GitHub",
     githubFailure: "Ошибка GitHub: {message}",
+    githubNoChanges: "Изменений нет",
+    githubDiffLoad: "Перед загрузкой из GitHub",
+    githubDiffSave: "Перед сохранением в GitHub",
+    githubApplyLoad: "Заменить локальные данные",
+    githubApplySave: "Сохранить в GitHub",
     lessonDetails: "Детали урока",
     details: "Детали",
     deleteLesson: "Удалить",
@@ -473,6 +485,11 @@ const LANGUAGES = {
     githubLoadSuccess: "Loaded backup from GitHub",
     githubSaveSuccess: "Backup saved to GitHub",
     githubFailure: "GitHub error: {message}",
+    githubNoChanges: "No changes",
+    githubDiffLoad: "Before loading from GitHub",
+    githubDiffSave: "Before saving to GitHub",
+    githubApplyLoad: "Replace local data",
+    githubApplySave: "Save to GitHub",
     lessonDetails: "Lesson details",
     details: "Details",
     deleteLesson: "Delete",
@@ -856,6 +873,7 @@ export default function VocabPage() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubSyncOpen, setGithubSyncOpen] = useState(false);
+  const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; before: string; after: string; backup: unknown; sha: string | null }>(null);
   const [githubTokenDraft, setGithubTokenDraft] = useState(() => localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "");
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
   const [githubSyncStatus, setGithubSyncStatus] = useState("");
@@ -1833,7 +1851,7 @@ export default function VocabPage() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const importData = async (file: File): Promise<boolean> => {
+  const importData = async (file: File, confirmBefore = true): Promise<boolean> => {
     try {
       const backup = JSON.parse(await file.text());
       if (backup?.format !== BACKUP_FORMAT || backup?.version !== BACKUP_VERSION || !Array.isArray(backup.lessons) || backup.lessons.length === 0) {
@@ -1859,7 +1877,7 @@ export default function VocabPage() {
           studySecondsByDate: normalizeStudySeconds(item.studySecondsByDate),
         };
       });
-      if (!window.confirm(t.importConfirm)) return false;
+      if (confirmBefore && !window.confirm(t.importConfirm)) return false;
       const activeId = lessons.some(lesson => lesson.id === backup.activeLessonId) ? backup.activeLessonId : lessons[0].id;
       setLessonState({ lessons, activeId });
       setComplexStudySecondsByDate(normalizeStudySeconds(backup.complexStudySecondsByDate));
@@ -1895,12 +1913,11 @@ export default function VocabPage() {
     setGithubSyncStatus("");
     try {
       const remote = await readGitHubBackup(token);
-      const file = new File([JSON.stringify(remote.backup)], "zubrit-backup.json", { type: "application/json" });
-      if (await importData(file)) {
-        localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
-        localStorage.setItem(GITHUB_BACKUP_SHA_KEY, remote.sha);
-        setGithubSyncStatus(t.githubLoadSuccess);
-      }
+      if (!remote) throw new Error("No backup found in GitHub.");
+      const before = backupDiffText(createBackup());
+      const after = backupDiffText(remote.backup);
+      if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
+      setGithubPendingDiff({ action: "load", before, after, backup: remote.backup, sha: remote.sha });
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -1914,12 +1931,42 @@ export default function VocabPage() {
     setGithubSyncBusy(true);
     setGithubSyncStatus("");
     try {
-      const result = await writeGitHubBackup(token, createBackup(), localStorage.getItem(GITHUB_BACKUP_SHA_KEY));
-      localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
-      if (!result.cancelled) {
-        localStorage.setItem(GITHUB_BACKUP_SHA_KEY, result.sha);
-        setGithubSyncStatus(t.githubSaveSuccess);
+      const backup = createBackup();
+      const remote = await readGitHubBackup(token, true);
+      const before = remote ? backupDiffText(remote.backup) : "";
+      const after = backupDiffText(backup);
+      if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
+      setGithubPendingDiff({ action: "save", before, after, backup, sha: remote?.sha ?? null });
+    } catch (error) {
+      setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
+    } finally {
+      setGithubSyncBusy(false);
+    }
+  };
+
+  const applyGitHubDiff = async () => {
+    const pending = githubPendingDiff;
+    const token = githubTokenDraft.trim();
+    if (!pending || !token) return;
+    setGithubSyncBusy(true);
+    setGithubSyncStatus("");
+    try {
+      if (pending.action === "load") {
+        const file = new File([JSON.stringify(pending.backup)], "zubrit-backup.json", { type: "application/json" });
+        if (await importData(file, false)) {
+          localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
+          if (pending.sha) localStorage.setItem(GITHUB_BACKUP_SHA_KEY, pending.sha);
+          setGithubSyncStatus(t.githubLoadSuccess);
+        }
+      } else {
+        const result = await writeGitHubBackup(token, pending.backup, pending.sha);
+        localStorage.setItem(GITHUB_BACKUP_TOKEN_KEY, token);
+        if (!result.cancelled) {
+          localStorage.setItem(GITHUB_BACKUP_SHA_KEY, result.sha);
+          setGithubSyncStatus(t.githubSaveSuccess);
+        }
       }
+      setGithubPendingDiff(null);
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -2065,17 +2112,25 @@ export default function VocabPage() {
           {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
             <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
-                <strong id="github-backup-title">{t.githubBackup}</strong>
-                <button type="button" onClick={() => setGithubSyncOpen(false)} disabled={githubSyncBusy} style={lnk}>{t.close}</button>
+                <strong id="github-backup-title">{githubPendingDiff ? githubPendingDiff.action === "load" ? t.githubDiffLoad : t.githubDiffSave : t.githubBackup}</strong>
+                <button type="button" onClick={() => { setGithubSyncOpen(false); setGithubPendingDiff(null); }} disabled={githubSyncBusy} style={lnk}>{t.close}</button>
               </div>
-              <label htmlFor="github-backup-token" style={{ display: "block", marginBottom: 6, fontSize: 13 }}>{t.githubToken}</label>
-              <input id="github-backup-token" type="password" autoComplete="off" value={githubTokenDraft} onChange={event => setGithubTokenDraft(event.target.value)} placeholder="github_pat_…" style={{ boxSizing: "border-box", width: "100%", padding: "9px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }} />
-              <div style={{ marginTop: 6, fontSize: 12, color: p.fgMuted }}>{t.githubTokenHint} · <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer" style={{ color: p.fg }}>{t.githubTokenLink}</a></div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
-                <button type="button" onClick={saveGitHubToken} disabled={githubSyncBusy} style={lnk}>{t.save}</button>
-                <button type="button" onClick={() => void loadFromGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubLoad}</button>
-                <button type="button" onClick={() => void saveToGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubSave}</button>
-              </div>
+              {githubPendingDiff ? <>
+                <BackupDiff before={githubPendingDiff.before} after={githubPendingDiff.after} palette={p} />
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 14 }}>
+                  <button type="button" onClick={() => setGithubPendingDiff(null)} disabled={githubSyncBusy} style={lnk}>{t.cancel}</button>
+                  <button type="button" onClick={() => void applyGitHubDiff()} disabled={githubSyncBusy} style={lnk}>{githubPendingDiff.action === "load" ? t.githubApplyLoad : t.githubApplySave}</button>
+                </div>
+              </> : <>
+                <label htmlFor="github-backup-token" style={{ display: "block", marginBottom: 6, fontSize: 13 }}>{t.githubToken}</label>
+                <input id="github-backup-token" type="password" autoComplete="off" value={githubTokenDraft} onChange={event => setGithubTokenDraft(event.target.value)} placeholder="github_pat_…" style={{ boxSizing: "border-box", width: "100%", padding: "9px 10px", color: p.fg, background: p.bg, border: `1px solid ${p.divider}`, borderRadius: 6 }} />
+                <div style={{ marginTop: 6, fontSize: 12, color: p.fgMuted }}>{t.githubTokenHint} · <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer" style={{ color: p.fg }}>{t.githubTokenLink}</a></div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
+                  <button type="button" onClick={saveGitHubToken} disabled={githubSyncBusy} style={lnk}>{t.save}</button>
+                  <button type="button" onClick={() => void loadFromGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubLoad}</button>
+                  <button type="button" onClick={() => void saveToGitHub()} disabled={githubSyncBusy} style={lnk}>{t.githubSave}</button>
+                </div>
+              </>}
               {githubSyncBusy && <div role="status" style={{ marginTop: 10, fontSize: 12, color: p.fgMuted }}>…</div>}
               {githubSyncStatus && <div role="status" style={{ marginTop: 10, fontSize: 12, color: p.fgMuted, overflowWrap: "anywhere" }}>{githubSyncStatus}</div>}
             </section>
