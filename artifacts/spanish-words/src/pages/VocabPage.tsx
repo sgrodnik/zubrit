@@ -22,7 +22,7 @@ const MIN_REVEAL_BUTTON_SIZE = 48;
 const MAX_REVEAL_BUTTON_SIZE = 200;
 const SCROLL_TO_TOP_DURATION_MS = 700;
 const BACKUP_FORMAT = "spanish-words-backup";
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 const IDLE_TIMEOUT_MS = 10_000;
 const MIN_STUDY_SESSION_MS = 10_000;
 const MIN_VISIBLE_STUDY_SECONDS = 30;
@@ -31,7 +31,15 @@ const REVEAL_TRANSITION_MS = 180;
 function backupDiffText(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return JSON.stringify(value ?? {}, null, 2);
   const { exportedAt: _exportedAt, ...data } = value as Record<string, unknown>;
-  return JSON.stringify(data, null, 2);
+  const lessons = Array.isArray(data.lessons) ? data.lessons.map((item: any) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+    const { wordsText, wordLines, ...lesson } = item;
+    const lines = Array.isArray(wordLines) && wordLines.every((line: unknown) => typeof line === "string")
+      ? wordLines
+      : typeof wordsText === "string" ? wordsText.split("\n") : [];
+    return { ...lesson, wordLines: lines };
+  }) : data.lessons;
+  return JSON.stringify({ ...data, version: BACKUP_VERSION, lessons }, null, 2);
 }
 
 function studyDateKey(timestamp: number): string {
@@ -1877,7 +1885,7 @@ export default function VocabPage() {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
-    lessons: lessonState.lessons,
+    lessons: lessonState.lessons.map(({ wordsText, ...lesson }) => ({ ...lesson, wordLines: wordsText.split("\n") })),
     activeLessonId: activeLesson.id,
     complexStudySecondsByDate,
     complexLastStudiedAt,
@@ -1900,13 +1908,18 @@ export default function VocabPage() {
   const importData = async (file: File, confirmBefore = true): Promise<boolean> => {
     try {
       const backup = JSON.parse(await file.text());
-      if (backup?.format !== BACKUP_FORMAT || backup?.version !== BACKUP_VERSION || !Array.isArray(backup.lessons) || backup.lessons.length === 0) {
+      if (backup?.format !== BACKUP_FORMAT || ![1, BACKUP_VERSION].includes(backup?.version) || !Array.isArray(backup.lessons) || backup.lessons.length === 0) {
         throw new Error(t.unsupportedBackup);
       }
       const now = Date.now();
       const ids = new Set<string>();
       const lessons: Lesson[] = backup.lessons.map((item: any, index: number) => {
-        if (!item || typeof item.name !== "string" || !item.name.trim() || typeof item.wordsText !== "string") {
+        const wordsText = typeof item?.wordsText === "string"
+          ? item.wordsText
+          : Array.isArray(item?.wordLines) && item.wordLines.every((line: unknown) => typeof line === "string")
+            ? item.wordLines.join("\n")
+            : null;
+        if (!item || typeof item.name !== "string" || !item.name.trim() || wordsText === null) {
           throw new Error(t.invalidLessonData.replace("{index}", String(index + 1)));
         }
         let id = typeof item.id === "string" && item.id ? item.id : `import-${now}-${index}`;
@@ -1915,7 +1928,7 @@ export default function VocabPage() {
         return {
           id,
           name: item.name,
-          wordsText: item.wordsText,
+          wordsText,
           randomize: item.randomize === true,
           createdAt: Number.isFinite(item.createdAt) ? item.createdAt : now,
           updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : now,

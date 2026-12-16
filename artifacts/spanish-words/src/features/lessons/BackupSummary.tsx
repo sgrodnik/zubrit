@@ -1,7 +1,7 @@
 import { parseWords } from "./model";
 
 type Backup = {
-  lessons?: Array<{ wordsText?: string; studySecondsByDate?: Record<string, number> }>;
+  lessons?: Array<{ wordsText?: string; wordLines?: string[]; studySecondsByDate?: Record<string, number> }>;
   complexStudySecondsByDate?: Record<string, number>;
 };
 
@@ -15,7 +15,7 @@ function summarize(value: unknown): Summary {
   );
   return {
     lessons: lessons.length,
-    records: lessons.reduce((sum, lesson) => sum + parseWords(lesson.wordsText ?? "").length, 0),
+    records: lessons.reduce((sum, lesson) => sum + parseWords(Array.isArray(lesson.wordLines) ? lesson.wordLines.join("\n") : lesson.wordsText ?? "").length, 0),
     seconds: lessons.reduce((sum, lesson) => sum + sumSeconds(lesson.studySecondsByDate), sumSeconds(backup.complexStudySecondsByDate)),
   };
 }
