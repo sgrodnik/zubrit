@@ -4,8 +4,14 @@ type InlinePart = { value: string; added?: boolean; removed?: boolean };
 type DiffLine = { type: "context" | "added" | "removed"; value: string; inline?: InlinePart[] };
 type DisplayLine = DiffLine | { type: "omitted"; count: number };
 
+const ESCAPED_NEWLINE_TOKEN = "\uE000";
+
+function protectEscapedNewlines(value: string): string {
+  return value.replace(/(^|[^\\])\\n/g, `$1${ESCAPED_NEWLINE_TOKEN}`);
+}
+
 function visualizeEscapedNewlines(value: string): string {
-  return value.replace(/(^|[^\\])\\n/g, "$1\n");
+  return protectEscapedNewlines(value).replaceAll(ESCAPED_NEWLINE_TOKEN, "\n");
 }
 
 function lineDiff(before: string, after: string): DiffLine[] {
@@ -26,7 +32,7 @@ function lineDiff(before: string, after: string): DiffLine[] {
     }
     const paired = Math.min(removed.length, added.length);
     for (let line = 0; line < paired; line++) {
-      const inline = diffChars(removed[line], added[line]).map(part => ({
+      const inline = diffChars(protectEscapedNewlines(removed[line]), protectEscapedNewlines(added[line])).map(part => ({
         value: part.value,
         added: !!part.added,
         removed: !!part.removed,
