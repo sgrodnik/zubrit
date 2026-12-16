@@ -915,7 +915,7 @@ export default function VocabPage() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubSyncOpen, setGithubSyncOpen] = useState(false);
-  const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; before: string; after: string; backup: unknown; localBackup: unknown; remoteBackup: unknown; sha: string | null; repository: GitHubBackupRepository }>(null);
+  const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; backup: unknown; sha: string | null; repository: GitHubBackupRepository }>(null);
   const [githubTokenDraft, setGithubTokenDraft] = useState(() => localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "");
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
   const [githubSyncStatus, setGithubSyncStatus] = useState("");
@@ -1980,7 +1980,7 @@ export default function VocabPage() {
       const before = backupDiffText(localBackup);
       const after = backupDiffText(remote.backup);
       if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
-      setGithubPendingDiff({ action: "load", before, after, backup: remote.backup, localBackup, remoteBackup: remote.backup, sha: remote.sha, repository });
+      setGithubPendingDiff({ action: "load", backup: remote.backup, sha: remote.sha, repository });
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -2002,7 +2002,7 @@ export default function VocabPage() {
       const before = remote ? backupDiffText(remoteBackup) : "";
       const after = backupDiffText(backup);
       if (before === after) { setGithubSyncStatus(t.githubNoChanges); return; }
-      setGithubPendingDiff({ action: "save", before, after, backup, localBackup: backup, remoteBackup, sha: remote?.sha ?? null, repository });
+      setGithubPendingDiff({ action: "save", backup, sha: remote?.sha ?? null, repository });
     } catch (error) {
       setGithubSyncStatus(t.githubFailure.replace("{message}", error instanceof Error ? error.message : String(error)));
     } finally {
@@ -2220,8 +2220,6 @@ export default function VocabPage() {
                 <button type="button" onClick={() => { setGithubSyncOpen(false); setGithubPendingDiff(null); }} disabled={githubSyncBusy} style={lnk}>{t.close}</button>
               </div>
               {githubPendingDiff ? <>
-                <BackupSummary localBackup={githubPendingDiff.localBackup} remoteBackup={githubPendingDiff.remoteBackup} palette={p} labels={{ local: t.githubSummaryLocal, github: "GitHub", studyTime: t.githubSummaryTime, lessons: t.githubSummaryLessons, records: t.githubSummaryRecords, hours: t.hoursShort, minutes: t.minutesShort }} />
-                <BackupDiff before={githubPendingDiff.before} after={githubPendingDiff.after} palette={p} />
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 14 }}>
                   <button type="button" onClick={() => setGithubPendingDiff(null)} disabled={githubSyncBusy} style={lnk}>{t.cancel}</button>
                   <button type="button" onClick={() => void applyGitHubDiff()} disabled={githubSyncBusy} style={lnk}>{githubPendingDiff.action === "load" ? t.githubApplyLoad : t.githubApplySave}</button>
@@ -2352,7 +2350,7 @@ export default function VocabPage() {
         .zw { display: flex; }
         .source-blur-transition { transition: filter 160ms ease; }
         .answer-reveal { position: relative; }
-        .answer-reveal__line { position: relative; display: grid; grid-template-rows: 0fr; min-height: 0.6em; transition: grid-template-rows ${REVEAL_TRANSITION_MS}ms ease; }
+        .answer-reveal__line { position: relative; display: grid; grid-template-rows: 0fr; min-height: 1em; transition: grid-template-rows ${REVEAL_TRANSITION_MS}ms ease; }
         .answer-reveal__line.is-open { grid-template-rows: 1fr; }
         .answer-reveal__content { display: block; min-height: 0; overflow: hidden; opacity: 0; transform: translateY(-2px); transition: opacity 150ms ease, transform ${REVEAL_TRANSITION_MS}ms ease; }
         .answer-reveal__line.is-open .answer-reveal__content { opacity: 1; transform: translateY(0); }
@@ -2656,7 +2654,10 @@ export default function VocabPage() {
           })}
         </div>}
         <label data-testid="exclude-revealed-filter" style={{ display: "inline-flex", alignItems: "center", gap: 8, marginTop: 16, color: p.fgMuted, cursor: "pointer" }}>
-          <input type="checkbox" checked={excludeRevealed} onChange={event => updateExcludeRevealed(event.target.checked)} />
+          <input type="checkbox" checked={excludeRevealed} onChange={event => {
+            updateExcludeRevealed(event.target.checked);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }} />
           {t.isolateClosed} ({isolateClosedCount})
         </label>
         {!isComplexLesson && currentLessonIndex >= 0 && sortedLessons.length > 1 && <nav aria-label={`${t.nextLesson} / ${t.home} / ${t.previousLesson}`} style={{ display: "flex", flexDirection: "column", gap: 32, marginTop: 40 }}>

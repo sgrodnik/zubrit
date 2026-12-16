@@ -43,7 +43,8 @@ export function setLineComplexity(text: string, lineId: number, complexity: numb
   const { parts } = splitWordLine(content);
   const isSingleCard = parts.length === 1 || (parts.length === 2 && !parts[1].trim());
   const baseContent = parts.length === 2 && !parts[1].trim() ? parts[0] : content;
-  const suffix = complexity > 0 ? `${isSingleCard ? "\t\t" : "\t"}${complexity}` : "";
+  const separator = getLineSeparator(text, lineId);
+  const suffix = complexity > 0 ? `${isSingleCard ? "\t\t" : separator}${complexity}` : "";
   lines[index] = `${baseContent}${suffix}${lineEnding}`;
   return lines.join("\n");
 }
