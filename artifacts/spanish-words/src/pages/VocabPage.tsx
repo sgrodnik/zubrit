@@ -465,7 +465,8 @@ const LANGUAGES = {
     firebaseSyncDetails: "Подробности",
     firebaseReceived: "Получено",
     firebaseSent: "Отправлено",
-    firebaseMerged: "Объединено",
+    firebaseMerged: "Копии сведены",
+    firebaseMatched: "Сверено",
     firebaseConflict: "Конфликтов",
     firebaseNoChanges: "Изменений нет",
     firebaseLessonForms: ["урок", "урока", "уроков"] as [string, string, string],
@@ -614,7 +615,8 @@ const LANGUAGES = {
     firebaseSyncDetails: "Details",
     firebaseReceived: "Received",
     firebaseSent: "Sent",
-    firebaseMerged: "Merged",
+    firebaseMerged: "Copies consolidated",
+    firebaseMatched: "Matched",
     firebaseConflict: "Conflicts",
     firebaseNoChanges: "No changes",
     firebaseLessonForms: ["lesson", "lessons", "lessons"] as [string, string, string],
@@ -2347,7 +2349,7 @@ export default function VocabPage() {
             if (backupDiffText(merged) === backupDiffText(local)) return;
             const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
             void importData(file, false, true);
-          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced }} /></Suspense>
+          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced }} /></Suspense>
           {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
             <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, maxHeight: "calc(100dvh - 32px)", overflowY: "auto", padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>

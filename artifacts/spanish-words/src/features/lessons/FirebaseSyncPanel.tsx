@@ -3,13 +3,19 @@ import type { User } from "firebase/auth";
 import { parseWords } from "./model";
 import { createFirebaseAccount, observeFirebaseBackup, observeFirebaseUser, saveFirebaseBackup, signInFirebaseAccount, signInFirebaseGoogle, signOutFirebaseAccount } from "./firebaseSync";
 
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableValue((value as Record<string, unknown>)[key])]));
+  return value;
+}
+
 function fingerprint(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return JSON.stringify(value ?? {});
   const { exportedAt: _exportedAt, ...data } = value as Record<string, unknown>;
-  return JSON.stringify(data);
+  return JSON.stringify(stableValue(data));
 }
 
-type SyncDetail = { direction: "received" | "sent" | "merged" | "conflict"; name: string; cards: number };
+type SyncDetail = { direction: "received" | "sent" | "merged" | "matched" | "conflict"; name: string; cards: number };
 
 function backupLessons(value: unknown): any[] {
   return value && typeof value === "object" && Array.isArray((value as any).lessons) ? (value as any).lessons : [];
@@ -51,10 +57,12 @@ function compareBackups(local: unknown, remote: unknown): SyncDetail[] {
     remainingRemote.delete(cloud.id);
     if (lessonIdentity(lesson) !== lessonIdentity(cloud)) {
       details.push({ direction: "conflict", name: lesson.name, cards: Math.max(lessonCards(lesson), lessonCards(cloud)) });
+    } else if (cloud.id !== lesson.id) {
+      details.push({ direction: "merged", name: lesson.name, cards: Math.max(lessonCards(lesson), lessonCards(cloud)) });
     } else if (fingerprint(lesson) !== fingerprint(cloud)) {
       const localTime = lesson.updatedAt ?? 0;
       const cloudTime = cloud.updatedAt ?? 0;
-      details.push({ direction: cloud.id !== lesson.id ? "merged" : localTime === cloudTime ? "merged" : localTime > cloudTime ? "sent" : "received", name: lesson.name, cards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
+      details.push({ direction: localTime === cloudTime ? "matched" : localTime > cloudTime ? "sent" : "received", name: lesson.name, cards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
     }
   }
   for (const lesson of remoteLessons) if (remainingRemote.has(lesson.id)) details.push({ direction: "received", name: lesson.name, cards: lessonCards(lesson) });
@@ -67,7 +75,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   backup: unknown;
   onRemoteBackup: (backup: unknown, replace?: boolean) => void;
   palette: { fg: string; fgMuted: string; bg: string; divider: string };
-  labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string };
+  labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; matched: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string };
 }) {
   const [user, setUser] = useState<User | null>(null);
   const [email, setEmail] = useState("");
@@ -158,11 +166,13 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   const receivedDetails = syncDetails.filter(item => item.direction === "received");
   const sentDetails = syncDetails.filter(item => item.direction === "sent");
   const mergedDetails = syncDetails.filter(item => item.direction === "merged");
+  const matchedDetails = syncDetails.filter(item => item.direction === "matched");
   const conflictDetails = syncDetails.filter(item => item.direction === "conflict");
   const summaryParts = [
     receivedDetails.length ? `${labels.received}: ${receivedDetails.length} ${plural(receivedDetails.length, labels.lessonForms)}, ${receivedDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(receivedDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
     sentDetails.length ? `${labels.sent}: ${sentDetails.length} ${plural(sentDetails.length, labels.lessonForms)}, ${sentDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(sentDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
     mergedDetails.length ? `${labels.merged}: ${mergedDetails.length}` : "",
+    matchedDetails.length ? `${labels.matched}: ${matchedDetails.length}` : "",
     conflictDetails.length ? `${labels.conflict}: ${conflictDetails.length}` : "",
   ].filter(Boolean);
   const syncSummary = message || (summaryParts.length ? summaryParts.join(" · ") : labels.noChanges);
