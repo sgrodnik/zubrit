@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import type { User } from "firebase/auth";
+import { parseWords } from "./model";
+import { createFirebaseAccount, observeFirebaseBackup, observeFirebaseUser, saveFirebaseBackup, signInFirebaseAccount, signInFirebaseGoogle, signOutFirebaseAccount } from "./firebaseSync";
+
+function fingerprint(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return JSON.stringify(value ?? {});
+  const { exportedAt: _exportedAt, ...data } = value as Record<string, unknown>;
+  return JSON.stringify(data);
+}
+
+type SyncDetail = { direction: "received" | "sent" | "merged" | "conflict"; name: string; cards: number };
+
+function backupLessons(value: unknown): any[] {
+  return value && typeof value === "object" && Array.isArray((value as any).lessons) ? (value as any).lessons : [];
+}
+
+function lessonCards(lesson: any): number {
+  const text = Array.isArray(lesson.wordLines) ? lesson.wordLines.join("\n") : lesson.wordsText ?? "";
+  return parseWords(text).length;
+}
+
+function plural(count: number, forms: [string, string, string]): string {
+  const value = Math.abs(count);
+  const mod100 = value % 100;
+  if (mod100 >= 11 && mod100 <= 14) return forms[2];
+  const mod10 = value % 10;
+  if (mod10 === 1) return forms[0];
+  if (mod10 >= 2 && mod10 <= 4) return forms[1];
+  return forms[2];
+}
+
+function lessonIdentity(lesson: any): string {
+  const text = Array.isArray(lesson.wordLines) ? lesson.wordLines.join("\n") : lesson.wordsText ?? "";
+  return JSON.stringify({
+    name: String(lesson.name ?? "").trim().toLocaleLowerCase(),
+    cards: parseWords(text).map(({ russian, spanish, group, joinWithPrevious, singleSided }) => ({ russian, spanish, group, joinWithPrevious: !!joinWithPrevious, singleSided: !!singleSided })),
+  });
+}
+
+function compareBackups(local: unknown, remote: unknown): SyncDetail[] {
+  const localLessons = backupLessons(local);
+  const remoteLessons = backupLessons(remote);
+  const remoteById = new Map(remoteLessons.map(lesson => [lesson.id, lesson]));
+  const remainingRemote = new Set(remoteLessons.map(lesson => lesson.id));
+  const details: SyncDetail[] = [];
+  for (const lesson of localLessons) {
+    let cloud = remoteById.get(lesson.id);
+    if (!cloud) cloud = remoteLessons.find(candidate => remainingRemote.has(candidate.id) && lessonIdentity(candidate) === lessonIdentity(lesson));
+    if (!cloud) { details.push({ direction: "sent", name: lesson.name, cards: lessonCards(lesson) }); continue; }
+    remainingRemote.delete(cloud.id);
+    if (lessonIdentity(lesson) !== lessonIdentity(cloud)) {
+      details.push({ direction: "conflict", name: lesson.name, cards: Math.max(lessonCards(lesson), lessonCards(cloud)) });
+    } else if (fingerprint(lesson) !== fingerprint(cloud)) {
+      const localTime = lesson.updatedAt ?? 0;
+      const cloudTime = cloud.updatedAt ?? 0;
+      details.push({ direction: cloud.id !== lesson.id ? "merged" : localTime === cloudTime ? "merged" : localTime > cloudTime ? "sent" : "received", name: lesson.name, cards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
+    }
+  }
+  for (const lesson of remoteLessons) if (remainingRemote.has(lesson.id)) details.push({ direction: "received", name: lesson.name, cards: lessonCards(lesson) });
+  return details;
+}
+
+export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palette, labels }: {
+  open: boolean;
+  onClose: () => void;
+  backup: unknown;
+  onRemoteBackup: (backup: unknown, replace?: boolean) => void;
+  palette: { fg: string; fgMuted: string; bg: string; divider: string };
+  labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string };
+}) {
+  const [user, setUser] = useState<User | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [syncDetails, setSyncDetails] = useState<SyncDetail[]>([]);
+  const backupRef = useRef(backup);
+  backupRef.current = backup;
+  const applyRemoteRef = useRef(onRemoteBackup);
+  applyRemoteRef.current = onRemoteBackup;
+  const readyRef = useRef(false);
+  const remoteFingerprintRef = useRef("");
+  const remoteBackupRef = useRef<unknown | null>(null);
+  const generationRef = useRef("");
+  const generationKeyRef = useRef("");
+
+  useEffect(() => observeFirebaseUser(setUser), []);
+
+  useEffect(() => {
+    readyRef.current = false;
+    remoteFingerprintRef.current = "";
+    remoteBackupRef.current = null;
+    generationRef.current = "";
+    generationKeyRef.current = user ? `zubrit-sync-generation-v1-${user.uid}` : "";
+    if (!user) return;
+    const savedGeneration = localStorage.getItem(generationKeyRef.current);
+    return observeFirebaseBackup(user.uid, (remote, generation) => {
+      const remoteFingerprint = remote === null ? "" : fingerprint(remote);
+      if (!remote) {
+        const local = backupRef.current;
+        generationRef.current = savedGeneration || crypto.randomUUID();
+        localStorage.setItem(generationKeyRef.current, generationRef.current);
+        remoteBackupRef.current = null;
+        setSyncDetails(compareBackups(local, null));
+        remoteFingerprintRef.current = fingerprint(local);
+        readyRef.current = true;
+        void saveFirebaseBackup(user.uid, local, generationRef.current).then(() => setMessage("")).catch(error => setMessage(`${labels.error}: ${String(error)}`));
+        return;
+      }
+      if (!readyRef.current) {
+        const shouldReplace = Boolean(savedGeneration && savedGeneration !== generation);
+        generationRef.current = generation;
+        localStorage.setItem(generationKeyRef.current, generation);
+        remoteFingerprintRef.current = remoteFingerprint;
+        remoteBackupRef.current = remote;
+        readyRef.current = true;
+        setSyncDetails(compareBackups(backupRef.current, remote));
+        applyRemoteRef.current(remote, shouldReplace);
+        setMessage("");
+        return;
+      }
+      if (generation !== generationRef.current) {
+        generationRef.current = generation;
+        localStorage.setItem(generationKeyRef.current, generation);
+        remoteFingerprintRef.current = remoteFingerprint;
+        remoteBackupRef.current = remote;
+        setSyncDetails(compareBackups(backupRef.current, remote));
+        applyRemoteRef.current(remote, true);
+        setMessage("");
+        return;
+      }
+      if (remoteFingerprint !== remoteFingerprintRef.current) {
+        remoteFingerprintRef.current = remoteFingerprint;
+        remoteBackupRef.current = remote;
+        setSyncDetails(compareBackups(backupRef.current, remote));
+        if (remoteFingerprint !== fingerprint(backupRef.current)) applyRemoteRef.current(remote);
+      }
+    }, error => setMessage(`${labels.error}: ${error.message}`));
+  }, [user, labels.status, labels.error]);
+
+  useEffect(() => {
+    if (!user || !readyRef.current) return;
+    const localFingerprint = fingerprint(backup);
+    if (localFingerprint === remoteFingerprintRef.current) return;
+    const timeout = window.setTimeout(() => {
+      const details = compareBackups(backup, remoteBackupRef.current);
+      setSyncDetails(details);
+      remoteFingerprintRef.current = localFingerprint;
+      void saveFirebaseBackup(user.uid, backup, generationRef.current).then(() => {
+        remoteBackupRef.current = backup;
+        setMessage("");
+      }).catch(error => setMessage(`${labels.error}: ${String(error)}`));
+    }, 700);
+    return () => window.clearTimeout(timeout);
+  }, [backup, user, labels.status, labels.error]);
+
+  const receivedDetails = syncDetails.filter(item => item.direction === "received");
+  const sentDetails = syncDetails.filter(item => item.direction === "sent");
+  const mergedDetails = syncDetails.filter(item => item.direction === "merged");
+  const conflictDetails = syncDetails.filter(item => item.direction === "conflict");
+  const summaryParts = [
+    receivedDetails.length ? `${labels.received}: ${receivedDetails.length} ${plural(receivedDetails.length, labels.lessonForms)}, ${receivedDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(receivedDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
+    sentDetails.length ? `${labels.sent}: ${sentDetails.length} ${plural(sentDetails.length, labels.lessonForms)}, ${sentDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(sentDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
+    mergedDetails.length ? `${labels.merged}: ${mergedDetails.length}` : "",
+    conflictDetails.length ? `${labels.conflict}: ${conflictDetails.length}` : "",
+  ].filter(Boolean);
+  const syncSummary = message || (summaryParts.length ? summaryParts.join(" · ") : labels.noChanges);
+
+  const runAuth = async (action: "sign-in" | "create") => {
+    setBusy(true);
+    setMessage("");
+    try {
+      if (action === "create") await createFirebaseAccount(email.trim(), password);
+      else await signInFirebaseAccount(email.trim(), password);
+      setPassword("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally { setBusy(false); }
+  };
+
+  const replaceCloud = async () => {
+    if (!user || !window.confirm(labels.replaceConfirm)) return;
+    setBusy(true);
+    const generation = crypto.randomUUID();
+    const local = backupRef.current;
+    generationRef.current = generation;
+    localStorage.setItem(generationKeyRef.current, generation);
+    remoteFingerprintRef.current = fingerprint(local);
+    remoteBackupRef.current = local;
+    try {
+      await saveFirebaseBackup(user.uid, local, generation);
+      setSyncDetails(backupLessons(local).map(lesson => ({ direction: "sent" as const, name: lesson.name, cards: lessonCards(lesson) })));
+      setMessage(labels.replaced);
+    } catch (error) {
+      setMessage(`${labels.error}: ${String(error)}`);
+    } finally { setBusy(false); }
+  };
+
+  if (!open) return null;
+  return <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }} style={{ position: "fixed", inset: 0, zIndex: 1100, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
+    <section role="dialog" aria-modal="true" aria-label={labels.title} style={{ width: "100%", maxWidth: 380, padding: 16, background: palette.bg, color: palette.fg, border: `1px solid ${palette.divider}`, borderRadius: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 14 }}><strong>{labels.title}</strong><button type="button" onClick={onClose} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.close}</button></div>
+      <div style={{ marginBottom: 12, fontSize: 12, color: palette.fgMuted }}>{labels.hint}</div>
+      {user ? <>
+        <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{user.email}</div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}><span role="status" style={{ fontSize: 12, color: message ? "#c0392b" : palette.fgMuted }}>{syncSummary}</span><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button></div>
+        {syncDetails.length > 0 && <details style={{ marginTop: 10, fontSize: 12, color: palette.fgMuted }}><summary style={{ cursor: "pointer" }}>{labels.details}</summary><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{syncDetails.map((item, index) => <li key={`${item.direction}-${item.name}-${index}`} style={{ marginBottom: 4 }}>{labels[item.direction]} · {item.name} · {item.cards} {plural(item.cards, labels.cardForms)}</li>)}</ul></details>}
+        <button type="button" disabled={busy} onClick={() => void replaceCloud()} style={{ marginTop: 12, color: palette.fg, background: "none", border: `1px solid ${palette.divider}`, borderRadius: 6, padding: "7px 9px" }}>{labels.replaceCloud}</button>
+      </> : <>
+        <button type="button" disabled={busy} onClick={() => {
+          sessionStorage.setItem("spanish-vocab-firebase-sync-open-v1", "1");
+          setBusy(true);
+          setMessage("");
+          void signInFirebaseGoogle().then(setUser).catch(error => { setMessage(error instanceof Error ? error.message : String(error)); setBusy(false); });
+        }} style={{ display: "block", width: "100%", marginBottom: 14, padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }}>{labels.google}</button>
+        <label style={{ display: "block", marginBottom: 10, fontSize: 13 }}>{labels.email}<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} style={{ boxSizing: "border-box", display: "block", width: "100%", marginTop: 4, padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }} /></label>
+        <label style={{ display: "block", marginBottom: 12, fontSize: 13 }}>{labels.password}<input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} style={{ boxSizing: "border-box", display: "block", width: "100%", marginTop: 4, padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }} /></label>
+        {message && <div role="alert" style={{ marginBottom: 10, fontSize: 12, color: "#c0392b" }}>{message}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 12 }}><button type="button" disabled={busy || !email.trim() || !password} onClick={() => void runAuth("sign-in")} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signIn}</button><button type="button" disabled={busy || !email.trim() || !password} onClick={() => void runAuth("create")} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.create}</button></div>
+      </>}
+    </section>
+  </div>;
+}

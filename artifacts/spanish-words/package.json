@@ -76,6 +76,7 @@
     "zod": "catalog:"
   },
   "dependencies": {
-    "diff": "^9.0.0"
+    "diff": "^9.0.0",
+    "firebase": "^13.5.1"
   }
 }

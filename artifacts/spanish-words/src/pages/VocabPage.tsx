@@ -1,10 +1,11 @@
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { lazy, Suspense, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
 import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
 import { BackupDiff } from "../features/lessons/BackupDiff";
 import { BackupSummary } from "../features/lessons/BackupSummary";
+const FirebaseSyncPanel = lazy(() => import("../features/lessons/FirebaseSyncPanel").then(module => ({ default: module.FirebaseSyncPanel })));
 import { GITHUB_BACKUP_REPOSITORY_KEY, GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, listGitHubBackupRepositories, readGitHubBackup, readGitHubBackupCommitDate, type GitHubBackupRepository, writeGitHubBackup } from "../features/lessons/githubBackup";
 
 const CHANGELOG_ENTRIES = changelogMarkdown.split("\n").flatMap(line => {
@@ -16,6 +17,7 @@ const SETTINGS_KEY = "spanish-vocab-settings-v2";
 const COMPLEX_LESSON_ID = "__complex-words__";
 const COMPLEX_STUDY_KEY = "spanish-vocab-complex-study-v1";
 const COMPLEX_LAST_STUDIED_KEY = "spanish-vocab-complex-last-studied-v1";
+const FIREBASE_SYNC_OPEN_KEY = "spanish-vocab-firebase-sync-open-v1";
 const REVEAL_BUTTON_POSITION_KEY = "spanish-vocab-reveal-button-position-v1";
 const DEFAULT_REVEAL_BUTTON_SIZE = 104;
 const MIN_REVEAL_BUTTON_SIZE = 48;
@@ -40,6 +42,75 @@ function backupDiffText(value: unknown): string {
     return { ...lesson, wordLines: lines };
   }) : data.lessons;
   return JSON.stringify({ ...data, version: BACKUP_VERSION, lessons }, null, 2);
+}
+
+function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown): unknown {
+  if (!localValue || typeof localValue !== "object" || !remoteValue || typeof remoteValue !== "object") return remoteValue;
+  const local = localValue as any;
+  const remote = remoteValue as any;
+  const linesOf = (lesson: any): string[] => Array.isArray(lesson.wordLines) ? lesson.wordLines : typeof lesson.wordsText === "string" ? lesson.wordsText.split("\n") : [];
+  const normalizeLesson = (lesson: any) => {
+    const { wordsText: _wordsText, ...rest } = lesson;
+    return { ...rest, wordLines: linesOf(lesson) };
+  };
+  const identityOf = (lesson: any) => JSON.stringify({
+    name: String(lesson.name ?? "").trim().toLocaleLowerCase(),
+    cards: parseWords(linesOf(lesson).join("\n")).map(({ russian, spanish, group, joinWithPrevious, singleSided }) => ({ russian, spanish, group, joinWithPrevious: !!joinWithPrevious, singleSided: !!singleSided })),
+  });
+  const mergeDates = (a: Record<string, number> = {}, b: Record<string, number> = {}) => Object.fromEntries(
+    [...new Set([...Object.keys(a), ...Object.keys(b)])].map(date => [date, Math.max(a[date] ?? 0, b[date] ?? 0)]),
+  );
+  const localLessons = Array.isArray(local.lessons) ? local.lessons : [];
+  const remoteLessons = Array.isArray(remote.lessons) ? remote.lessons : [];
+  const remoteById = new Map(remoteLessons.map((lesson: any) => [lesson.id, lesson]));
+  const merged = new Map<string, any>();
+  for (const remoteLesson of remoteLessons) merged.set(remoteLesson.id, normalizeLesson(remoteLesson));
+  const conflicts: any[] = [];
+  for (const localLesson of localLessons) {
+    const remoteLesson = remoteById.get(localLesson.id) as any;
+    if (!remoteLesson) { merged.set(localLesson.id, normalizeLesson(localLesson)); continue; }
+    const contentDiffers = identityOf(localLesson) !== identityOf(remoteLesson);
+    const localTime = localLesson.updatedAt ?? 0;
+    const remoteTime = remoteLesson.updatedAt ?? 0;
+    const winner = localTime > remoteTime ? localLesson : remoteLesson;
+    const loser = winner === localLesson ? remoteLesson : localLesson;
+    const combined = normalizeLesson(winner);
+    combined.studySecondsByDate = mergeDates(localLesson.studySecondsByDate, remoteLesson.studySecondsByDate);
+    combined.lastStudiedAt = Math.max(localLesson.lastStudiedAt ?? 0, remoteLesson.lastStudiedAt ?? 0) || undefined;
+    if (contentDiffers) {
+      const conflict = normalizeLesson(loser);
+      conflict.id = `${localLesson.id}-conflict-${loser.updatedAt ?? 0}`;
+      conflict.name = `${loser.name} (conflict)`;
+      if (!merged.has(conflict.id)) conflicts.push(conflict);
+    }
+    merged.set(localLesson.id, combined);
+  }
+  const bySignature = new Map<string, any>();
+  const idAliases = new Map<string, string>();
+  for (const lesson of [...merged.values(), ...conflicts]) {
+    const signature = identityOf(lesson);
+    const existing = bySignature.get(signature);
+    if (!existing) { bySignature.set(signature, lesson); continue; }
+    const winner = (lesson.updatedAt ?? 0) > (existing.updatedAt ?? 0) ? lesson : existing;
+    winner.studySecondsByDate = mergeDates(existing.studySecondsByDate, lesson.studySecondsByDate);
+    winner.createdAt = Math.min(existing.createdAt ?? Infinity, lesson.createdAt ?? Infinity);
+    winner.updatedAt = Math.max(existing.updatedAt ?? 0, lesson.updatedAt ?? 0);
+    winner.lastStudiedAt = Math.max(existing.lastStudiedAt ?? 0, lesson.lastStudiedAt ?? 0) || undefined;
+    bySignature.set(signature, winner);
+    idAliases.set(winner === lesson ? existing.id : lesson.id, winner.id);
+  }
+  const lessons = [...bySignature.values()];
+  const remoteActiveId = idAliases.get(remote.activeLessonId) ?? remote.activeLessonId;
+  const localActiveId = idAliases.get(local.activeLessonId) ?? local.activeLessonId;
+  const activeLessonId = lessons.some((lesson: any) => lesson.id === remoteActiveId) ? remoteActiveId : localActiveId;
+  return {
+    ...remote,
+    version: BACKUP_VERSION,
+    lessons,
+    activeLessonId,
+    complexStudySecondsByDate: mergeDates(local.complexStudySecondsByDate, remote.complexStudySecondsByDate),
+    complexLastStudiedAt: Math.max(local.complexLastStudiedAt ?? 0, remote.complexLastStudiedAt ?? 0) || undefined,
+  };
 }
 
 function studyDateKey(timestamp: number): string {
@@ -381,6 +452,27 @@ const LANGUAGES = {
     exportShort: "Экспорт",
     importShort: "Импорт",
     githubBackup: "GitHub",
+    firebaseSync: "Синхронизация",
+    firebaseEmail: "Почта",
+    firebasePassword: "Пароль",
+    firebaseSignIn: "Войти",
+    firebaseCreate: "Создать аккаунт",
+    firebaseGoogle: "Войти через Google",
+    firebaseSignOut: "Выйти",
+    firebaseSyncStatus: "Синхронизация включена",
+    firebaseSyncHint: "Используй один аккаунт на всех устройствах; данные синхронизируются автоматически.",
+    firebaseSyncError: "Ошибка синхронизации",
+    firebaseSyncDetails: "Подробности",
+    firebaseReceived: "Получено",
+    firebaseSent: "Отправлено",
+    firebaseMerged: "Объединено",
+    firebaseConflict: "Конфликтов",
+    firebaseNoChanges: "Изменений нет",
+    firebaseLessonForms: ["урок", "урока", "уроков"] as [string, string, string],
+    firebaseCardForms: ["карточка", "карточки", "карточек"] as [string, string, string],
+    firebaseReplaceCloud: "Заменить облачную копию этими данными",
+    firebaseReplaceConfirm: "Заменить облачную копию данными этого устройства? Другие устройства получат эту версию; их несинхронизированные изменения могут быть потеряны.",
+    firebaseReplaced: "Облачная копия заменена",
     githubToken: "Токен GitHub",
     githubTokenHint: "Токену нужны Contents: Read and write; выберите доступный репозиторий",
     githubTokenLink: "Создать токен",
@@ -509,6 +601,27 @@ const LANGUAGES = {
     exportShort: "Export",
     importShort: "Import",
     githubBackup: "GitHub",
+    firebaseSync: "Sync",
+    firebaseEmail: "Email",
+    firebasePassword: "Password",
+    firebaseSignIn: "Sign in",
+    firebaseCreate: "Create account",
+    firebaseGoogle: "Continue with Google",
+    firebaseSignOut: "Sign out",
+    firebaseSyncStatus: "Sync is on",
+    firebaseSyncHint: "Use the same account on each device; data syncs automatically.",
+    firebaseSyncError: "Sync error",
+    firebaseSyncDetails: "Details",
+    firebaseReceived: "Received",
+    firebaseSent: "Sent",
+    firebaseMerged: "Merged",
+    firebaseConflict: "Conflicts",
+    firebaseNoChanges: "No changes",
+    firebaseLessonForms: ["lesson", "lessons", "lessons"] as [string, string, string],
+    firebaseCardForms: ["card", "cards", "cards"] as [string, string, string],
+    firebaseReplaceCloud: "Replace cloud copy with this data",
+    firebaseReplaceConfirm: "Replace the cloud copy with this device's data? Other devices will receive this version; their unsynced changes may be lost.",
+    firebaseReplaced: "Cloud copy replaced",
     githubToken: "GitHub token",
     githubTokenHint: "Grant Contents: Read and write, then select an accessible repository",
     githubTokenLink: "Create token",
@@ -923,6 +1036,7 @@ export default function VocabPage() {
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [githubSyncOpen, setGithubSyncOpen] = useState(false);
+  const [firebaseSyncOpen, setFirebaseSyncOpen] = useState(() => sessionStorage.getItem(FIREBASE_SYNC_OPEN_KEY) === "1");
   const [githubPendingDiff, setGithubPendingDiff] = useState<null | { action: "load" | "save"; backup: unknown; sha: string | null; repository: GitHubBackupRepository }>(null);
   const [githubTokenDraft, setGithubTokenDraft] = useState(() => localStorage.getItem(GITHUB_BACKUP_TOKEN_KEY) ?? "");
   const [githubSyncBusy, setGithubSyncBusy] = useState(false);
@@ -1227,7 +1341,7 @@ export default function VocabPage() {
     captureShufflePositions();
     if (val) setShuffledWords(shuffleGroupsAndWords(words));
     if (isComplexLesson) setSettings(s => ({ ...s, complexRandomize: val }));
-    else updateActiveLesson(lesson => ({ ...lesson, randomize: val }), false);
+    else updateActiveLesson(lesson => ({ ...lesson, randomize: val }));
   };
 
   const baseWords = useMemo(() => {
@@ -1666,7 +1780,7 @@ export default function VocabPage() {
     if (name !== activeLesson.name) {
       setLessonState(state => ({
         ...state,
-        lessons: state.lessons.map(lesson => lesson.id === state.activeId ? { ...lesson, name } : lesson),
+        lessons: state.lessons.map(lesson => lesson.id === state.activeId ? { ...lesson, name, updatedAt: Date.now() } : lesson),
       }));
     }
     setNewLessonName(name);
@@ -1905,7 +2019,7 @@ export default function VocabPage() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const importData = async (file: File, confirmBefore = true): Promise<boolean> => {
+  const importData = async (file: File, confirmBefore = true, silent = false): Promise<boolean> => {
     try {
       const backup = JSON.parse(await file.text());
       if (backup?.format !== BACKUP_FORMAT || ![1, BACKUP_VERSION].includes(backup?.version) || !Array.isArray(backup.lessons) || backup.lessons.length === 0) {
@@ -1949,10 +2063,10 @@ export default function VocabPage() {
       setExcludeRevealed(false);
       setExcludeRevealedSnapshot(new Set());
       setFilterLevel(0);
-      window.alert(t.importSuccess);
+      if (!silent) window.alert(t.importSuccess);
       return true;
     } catch (error) {
-      window.alert(error instanceof Error ? t.importFailure.replace("{message}", error.message) : t.importFailureUnknown);
+      if (!silent) window.alert(error instanceof Error ? t.importFailure.replace("{message}", error.message) : t.importFailureUnknown);
       return false;
     }
   };
@@ -2216,6 +2330,7 @@ export default function VocabPage() {
             <div style={{ display: "flex", alignItems: "center", gap: 12, whiteSpace: "nowrap" }}>
               <button type="button" onClick={() => { setNewLessonName(suggestedLessonName(activeLesson.name)); setCreateLessonOpen(true); }} style={lnk}>+ {t.newLesson}</button>
               <button type="button" onClick={() => { setGithubSyncStatus(""); setGithubSyncOpen(true); }} style={lnk}>{t.githubBackup}</button>
+              <button type="button" onClick={() => { sessionStorage.setItem(FIREBASE_SYNC_OPEN_KEY, "1"); setFirebaseSyncOpen(true); }} style={lnk}>{t.firebaseSync}</button>
               <button type="button" onClick={() => importInputRef.current?.click()} style={lnk}>{t.importShort}</button>
               <button type="button" onClick={exportData} style={lnk}>{t.exportShort}</button>
             </div>
@@ -2226,6 +2341,13 @@ export default function VocabPage() {
             input.value = "";
             if (file) void importData(file);
           }} />
+          <Suspense fallback={null}><FirebaseSyncPanel open={firebaseSyncOpen} onClose={() => { sessionStorage.removeItem(FIREBASE_SYNC_OPEN_KEY); setFirebaseSyncOpen(false); }} backup={createBackup()} onRemoteBackup={(remote, replace) => {
+            const local = createBackup();
+            const merged = replace ? remote : mergeFirebaseBackups(local, remote);
+            if (backupDiffText(merged) === backupDiffText(local)) return;
+            const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
+            void importData(file, false, true);
+          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced }} /></Suspense>
           {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
             <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, maxHeight: "calc(100dvh - 32px)", overflowY: "auto", padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
