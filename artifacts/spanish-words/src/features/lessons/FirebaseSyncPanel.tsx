@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
+import { diffArrays } from "diff";
+import { BackupDiff } from "./BackupDiff";
 import { parseWords } from "./model";
 import { createFirebaseAccount, observeFirebaseBackup, observeFirebaseUser, saveFirebaseBackup, signInFirebaseAccount, signInFirebaseGoogle, signOutFirebaseAccount } from "./firebaseSync";
 
@@ -15,15 +17,40 @@ function fingerprint(value: unknown): string {
   return JSON.stringify(stableValue(data));
 }
 
-type SyncDetail = { direction: "received" | "sent" | "merged" | "matched" | "conflict"; name: string; cards: number };
+type SyncDetail = { direction: "received" | "sent" | "merged" | "matched" | "conflict"; name: string; cards: number; totalCards: number };
 
 function backupLessons(value: unknown): any[] {
   return value && typeof value === "object" && Array.isArray((value as any).lessons) ? (value as any).lessons : [];
 }
 
+function lessonText(lesson: any): string {
+  return Array.isArray(lesson.wordLines) ? lesson.wordLines.join("\n") : lesson.wordsText ?? "";
+}
+
+function diffSnapshot(value: unknown): string {
+  return value == null ? "" : JSON.stringify(stableValue(value), null, 2);
+}
+
 function lessonCards(lesson: any): number {
-  const text = Array.isArray(lesson.wordLines) ? lesson.wordLines.join("\n") : lesson.wordsText ?? "";
-  return parseWords(text).length;
+  return parseWords(lessonText(lesson)).length;
+}
+
+function changedCardCount(before: string, after: string): number {
+  const signature = (text: string) => parseWords(text).map(word => JSON.stringify({ russian: word.russian, spanish: word.spanish, complexity: word.complexity, group: word.group, joinWithPrevious: !!word.joinWithPrevious, singleSided: !!word.singleSided }));
+  const parts = diffArrays(signature(before), signature(after));
+  let changed = 0;
+  for (let index = 0; index < parts.length;) {
+    if (!parts[index].added && !parts[index].removed) { index++; continue; }
+    let removed = 0;
+    let added = 0;
+    while (index < parts.length && (parts[index].added || parts[index].removed)) {
+      if (parts[index].removed) removed += parts[index].value.length;
+      if (parts[index].added) added += parts[index].value.length;
+      index++;
+    }
+    changed += Math.max(removed, added);
+  }
+  return changed;
 }
 
 function plural(count: number, forms: [string, string, string]): string {
@@ -63,7 +90,12 @@ function compareBackups(local: unknown, remote: unknown, base: unknown = null): 
   for (const lesson of localLessons) {
     let cloud = remoteById.get(lesson.id);
     if (!cloud) cloud = remoteLessons.find(candidate => remainingRemote.has(candidate.id) && lessonIdentity(candidate) === lessonIdentity(lesson));
-    if (!cloud) { details.push({ direction: "sent", name: lesson.name, cards: lessonCards(lesson) }); continue; }
+    if (!cloud) {
+      const text = lessonText(lesson);
+      const cards = lessonCards(lesson);
+      details.push({ direction: "sent", name: lesson.name, cards, totalCards: cards });
+      continue;
+    }
     remainingRemote.delete(cloud.id);
     if (lessonIdentity(lesson) !== lessonIdentity(cloud)) {
       const localTime = lesson.updatedAt ?? 0;
@@ -72,16 +104,28 @@ function compareBackups(local: unknown, remote: unknown, base: unknown = null): 
       const bothChanged = baseLesson
         ? lessonIdentity(lesson) !== lessonIdentity(baseLesson) && lessonIdentity(cloud) !== lessonIdentity(baseLesson)
         : localTime === cloudTime;
-      details.push({ direction: bothChanged ? "conflict" : localTime >= cloudTime ? "sent" : "received", name: lesson.name, cards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
+      const direction = bothChanged ? "conflict" : localTime >= cloudTime ? "sent" : "received";
+      const beforeText = direction === "received" ? lessonText(lesson) : lessonText(cloud);
+      const afterText = direction === "received" ? lessonText(cloud) : lessonText(lesson);
+      details.push({ direction, name: lesson.name, cards: changedCardCount(beforeText, afterText), totalCards: lessonCards(direction === "received" ? cloud : lesson) });
     } else if (cloud.id !== lesson.id) {
-      details.push({ direction: "merged", name: lesson.name, cards: Math.max(lessonCards(lesson), lessonCards(cloud)) });
+      const cards = Math.max(lessonCards(lesson), lessonCards(cloud));
+      details.push({ direction: "merged", name: lesson.name, cards, totalCards: cards });
     } else if (fingerprint(lesson) !== fingerprint(cloud)) {
       const localTime = lesson.updatedAt ?? 0;
       const cloudTime = cloud.updatedAt ?? 0;
-      details.push({ direction: localTime === cloudTime ? "matched" : localTime > cloudTime ? "sent" : "received", name: lesson.name, cards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
+      const direction = localTime === cloudTime ? "matched" : localTime > cloudTime ? "sent" : "received";
+      const beforeText = direction === "received" ? lessonText(lesson) : lessonText(cloud);
+      const afterText = direction === "received" ? lessonText(cloud) : lessonText(lesson);
+      const cards = changedCardCount(beforeText, afterText);
+      if (fingerprint(lesson) !== fingerprint(cloud)) details.push({ direction, name: lesson.name, cards, totalCards: lessonCards(localTime >= cloudTime ? lesson : cloud) });
     }
   }
-  for (const lesson of remoteLessons) if (remainingRemote.has(lesson.id)) details.push({ direction: "received", name: lesson.name, cards: lessonCards(lesson) });
+  for (const lesson of remoteLessons) if (remainingRemote.has(lesson.id)) {
+    const text = lessonText(lesson);
+    const cards = lessonCards(lesson);
+    details.push({ direction: "received", name: lesson.name, cards, totalCards: cards });
+  }
   return details;
 }
 
@@ -91,7 +135,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   backup: unknown;
   onRemoteBackup: (backup: unknown, replace?: boolean, base?: unknown) => void;
   palette: { fg: string; fgMuted: string; bg: string; divider: string };
-  labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; matched: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string };
+  labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; matched: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string; viewDiff: string; of: string; unchanged: string };
 }) {
   const [user, setUser] = useState<User | null>(null);
   const [email, setEmail] = useState("");
@@ -99,6 +143,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [syncDetails, setSyncDetails] = useState<SyncDetail[]>([]);
+  const [syncDiff, setSyncDiff] = useState<{ before: string; after: string } | null>(null);
   const backupRef = useRef(backup);
   backupRef.current = backup;
   const applyRemoteRef = useRef(onRemoteBackup);
@@ -135,6 +180,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
         baseSnapshotRef.current = syncBase(local);
         localStorage.setItem(baseKeyRef.current, JSON.stringify(baseSnapshotRef.current));
         setSyncDetails(compareBackups(local, null));
+        setSyncDiff({ before: diffSnapshot(null), after: diffSnapshot(local) });
         remoteFingerprintRef.current = fingerprint(local);
         readyRef.current = true;
         void saveFirebaseBackup(user.uid, local, generationRef.current, clientIdRef.current).then(() => setMessage("")).catch(error => setMessage(`${labels.error}: ${String(error)}`));
@@ -159,6 +205,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
         remoteBackupRef.current = remote;
         readyRef.current = true;
         setSyncDetails(compareBackups(backupRef.current, remote, base));
+        setSyncDiff({ before: diffSnapshot(backupRef.current), after: diffSnapshot(remote) });
         applyRemoteRef.current(remote, shouldReplace, base);
         baseSnapshotRef.current = syncBase(remote);
         localStorage.setItem(baseKeyRef.current, JSON.stringify(baseSnapshotRef.current));
@@ -171,6 +218,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
         remoteFingerprintRef.current = remoteFingerprint;
         remoteBackupRef.current = remote;
         setSyncDetails(compareBackups(backupRef.current, remote, baseSnapshotRef.current));
+        setSyncDiff({ before: diffSnapshot(backupRef.current), after: diffSnapshot(remote) });
         applyRemoteRef.current(remote, true, null);
         baseSnapshotRef.current = syncBase(remote);
         localStorage.setItem(baseKeyRef.current, JSON.stringify(baseSnapshotRef.current));
@@ -179,9 +227,11 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
       }
       if (remoteFingerprint !== remoteFingerprintRef.current) {
         const base = baseSnapshotRef.current ?? (remoteBackupRef.current ? syncBase(remoteBackupRef.current) : null);
+        const previousRemote = remoteBackupRef.current;
         remoteFingerprintRef.current = remoteFingerprint;
         remoteBackupRef.current = remote;
         setSyncDetails(compareBackups(backupRef.current, remote, base));
+        setSyncDiff({ before: diffSnapshot(previousRemote), after: diffSnapshot(remote) });
         if (remoteFingerprint !== fingerprint(backupRef.current)) applyRemoteRef.current(remote, false, base);
         baseSnapshotRef.current = syncBase(remote);
         localStorage.setItem(baseKeyRef.current, JSON.stringify(baseSnapshotRef.current));
@@ -196,6 +246,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
     const timeout = window.setTimeout(() => {
       const details = compareBackups(backup, remoteBackupRef.current, baseSnapshotRef.current);
       setSyncDetails(details);
+      setSyncDiff({ before: diffSnapshot(remoteBackupRef.current), after: diffSnapshot(backup) });
       remoteFingerprintRef.current = localFingerprint;
       void saveFirebaseBackup(user.uid, backup, generationRef.current, clientIdRef.current).then(() => {
         remoteBackupRef.current = backup;
@@ -212,9 +263,11 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   const mergedDetails = syncDetails.filter(item => item.direction === "merged");
   const matchedDetails = syncDetails.filter(item => item.direction === "matched");
   const conflictDetails = syncDetails.filter(item => item.direction === "conflict");
+  const receivedCardCount = receivedDetails.reduce((sum, item) => sum + item.cards, 0);
+  const sentCardCount = sentDetails.reduce((sum, item) => sum + item.cards, 0);
   const summaryParts = [
-    receivedDetails.length ? `${labels.received}: ${receivedDetails.length} ${plural(receivedDetails.length, labels.lessonForms)}, ${receivedDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(receivedDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
-    sentDetails.length ? `${labels.sent}: ${sentDetails.length} ${plural(sentDetails.length, labels.lessonForms)}, ${sentDetails.reduce((sum, item) => sum + item.cards, 0)} ${plural(sentDetails.reduce((sum, item) => sum + item.cards, 0), labels.cardForms)}` : "",
+    receivedDetails.length ? `${labels.received}: ${receivedDetails.length} ${plural(receivedDetails.length, labels.lessonForms)}${receivedCardCount ? `, ${receivedCardCount} ${plural(receivedCardCount, labels.cardForms)}` : ""}` : "",
+    sentDetails.length ? `${labels.sent}: ${sentDetails.length} ${plural(sentDetails.length, labels.lessonForms)}${sentCardCount ? `, ${sentCardCount} ${plural(sentCardCount, labels.cardForms)}` : ""}` : "",
     mergedDetails.length ? `${labels.merged}: ${mergedDetails.length}` : "",
     matchedDetails.length ? `${labels.matched}: ${matchedDetails.length}` : "",
     conflictDetails.length ? `${labels.conflict}: ${conflictDetails.length}` : "",
@@ -238,16 +291,18 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
     setBusy(true);
     const generation = crypto.randomUUID();
     const local = backupRef.current;
+    const previousRemote = remoteBackupRef.current;
     generationRef.current = generation;
     localStorage.setItem(generationKeyRef.current, generation);
     remoteFingerprintRef.current = fingerprint(local);
     remoteBackupRef.current = local;
+    setSyncDiff({ before: diffSnapshot(previousRemote), after: diffSnapshot(local) });
     try {
       await saveFirebaseBackup(user.uid, local, generation, clientIdRef.current);
       remoteBackupRef.current = local;
       baseSnapshotRef.current = syncBase(local);
       localStorage.setItem(baseKeyRef.current, JSON.stringify(baseSnapshotRef.current));
-      setSyncDetails(backupLessons(local).map(lesson => ({ direction: "sent" as const, name: lesson.name, cards: lessonCards(lesson) })));
+      setSyncDetails(backupLessons(local).map(lesson => ({ direction: "sent" as const, name: lesson.name, cards: lessonCards(lesson), totalCards: lessonCards(lesson) })));
       setMessage(labels.replaced);
     } catch (error) {
       setMessage(`${labels.error}: ${String(error)}`);
@@ -262,7 +317,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
       {user ? <>
         <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{user.email}</div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}><span role="status" style={{ fontSize: 12, color: message ? "#c0392b" : palette.fgMuted }}>{syncSummary}</span><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button></div>
-        {syncDetails.length > 0 && <details style={{ marginTop: 10, fontSize: 12, color: palette.fgMuted }}><summary style={{ cursor: "pointer" }}>{labels.details}</summary><ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{syncDetails.map((item, index) => <li key={`${item.direction}-${item.name}-${index}`} style={{ marginBottom: 4 }}>{labels[item.direction]} · {item.name} · {item.cards} {plural(item.cards, labels.cardForms)}</li>)}</ul></details>}
+        {(syncDetails.length > 0 || syncDiff) && <details style={{ marginTop: 10, fontSize: 12, color: palette.fgMuted }}><summary style={{ cursor: "pointer" }}>{labels.details}</summary>{syncDetails.length > 0 && <ul style={{ maxHeight: "24vh", overflowY: "auto", margin: "6px 0 0", paddingLeft: 18 }}>{syncDetails.map((item, index) => <li key={`${item.direction}-${item.name}-${index}`} style={{ marginBottom: 4 }}>{labels[item.direction]} · {item.name}{item.cards > 0 ? ` · ${item.cards} ${plural(item.cards, labels.cardForms)}${item.totalCards > item.cards ? ` ${labels.of} ${item.totalCards}` : ""}` : ""}</li>)}</ul>}{syncDiff && <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>{labels.viewDiff}</summary><BackupDiff before={syncDiff.before} after={syncDiff.after} palette={palette} maxHeight="42vh" unchangedLabel={labels.unchanged} noChangesLabel={labels.noChanges} /></details>}</details>}
         <button type="button" disabled={busy} onClick={() => void replaceCloud()} style={{ marginTop: 12, color: palette.fg, background: "none", border: `1px solid ${palette.divider}`, borderRadius: 6, padding: "7px 9px" }}>{labels.replaceCloud}</button>
       </> : <>
         <button type="button" disabled={busy} onClick={() => {

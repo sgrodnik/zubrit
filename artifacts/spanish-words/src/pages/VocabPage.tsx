@@ -489,6 +489,9 @@ const LANGUAGES = {
     firebaseReplaceCloud: "Заменить облачную копию этими данными",
     firebaseReplaceConfirm: "Заменить облачную копию данными этого устройства? Другие устройства получат эту версию; их несинхронизированные изменения могут быть потеряны.",
     firebaseReplaced: "Облачная копия заменена",
+    firebaseViewDiff: "Показать диф",
+    firebaseOf: "из",
+    firebaseUnchanged: "строк без изменений",
     githubToken: "Токен GitHub",
     githubTokenHint: "Токену нужны Contents: Read and write; выберите доступный репозиторий",
     githubTokenLink: "Создать токен",
@@ -639,6 +642,9 @@ const LANGUAGES = {
     firebaseReplaceCloud: "Replace cloud copy with this data",
     firebaseReplaceConfirm: "Replace the cloud copy with this device's data? Other devices will receive this version; their unsynced changes may be lost.",
     firebaseReplaced: "Cloud copy replaced",
+    firebaseViewDiff: "Show diff",
+    firebaseOf: "of",
+    firebaseUnchanged: "unchanged lines",
     githubToken: "GitHub token",
     githubTokenHint: "Grant Contents: Read and write, then select an accessible repository",
     githubTokenLink: "Create token",
@@ -2364,7 +2370,7 @@ export default function VocabPage() {
             if (backupDiffText(merged) === backupDiffText(local)) return;
             const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
             void importData(file, false, true);
-          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced }} /></Suspense>
+          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced, viewDiff: t.firebaseViewDiff, of: t.firebaseOf, unchanged: t.firebaseUnchanged }} /></Suspense>
           {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
             <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, maxHeight: "calc(100dvh - 32px)", overflowY: "auto", padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>

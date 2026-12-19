@@ -70,14 +70,16 @@ function hunks(lines: DiffLine[], context = 3): DisplayLine[] {
   return result;
 }
 
-export function BackupDiff({ before, after, palette, maxHeight = "55vh" }: {
+export function BackupDiff({ before, after, palette, maxHeight = "55vh", unchangedLabel = "unchanged lines", noChangesLabel = "No changes" }: {
   before: string;
   after: string;
   palette: { fg: string; fgMuted: string; divider: string };
   maxHeight?: string;
+  unchangedLabel?: string;
+  noChangesLabel?: string;
 }) {
   const rows = hunks(lineDiff(before, after));
-  if (!rows.length) return <div style={{ padding: 12, color: palette.fgMuted }}>No changes</div>;
+  if (!rows.length) return <div style={{ padding: 12, color: palette.fgMuted }}>{noChangesLabel}</div>;
   let oldNumber = 1;
   let newNumber = 1;
   return <div style={{ maxHeight, overflow: "auto", border: `1px solid ${palette.divider}`, borderRadius: 6, font: "12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace" }}>
@@ -85,7 +87,7 @@ export function BackupDiff({ before, after, palette, maxHeight = "55vh" }: {
       if (line.type === "omitted") {
         oldNumber += line.count;
         newNumber += line.count;
-        return <div key={`o${index}`} style={{ padding: "2px 8px", color: palette.fgMuted, textAlign: "center" }}>⋯ {line.count} unchanged lines ⋯</div>;
+        return <div key={`o${index}`} style={{ padding: "2px 8px", color: palette.fgMuted, textAlign: "center" }}>⋯ {line.count} {unchangedLabel} ⋯</div>;
       }
       const current = line.type === "removed" ? oldNumber++ : line.type === "added" ? newNumber++ : (oldNumber++, newNumber++);
       const background = line.type === "added" ? "rgba(34, 160, 70, .14)" : line.type === "removed" ? "rgba(210, 55, 50, .14)" : "transparent";
