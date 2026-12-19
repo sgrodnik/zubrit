@@ -34,13 +34,14 @@ export function signOutFirebaseAccount(): Promise<void> {
   return signOut(firebaseAuth);
 }
 
-export function observeFirebaseBackup(uid: string, callback: (backup: unknown | null, generation: string) => void, onError: (error: Error) => void): Unsubscribe {
+export function observeFirebaseBackup(uid: string, callback: (backup: unknown | null, generation: string, writerId: string | null) => void, onError: (error: Error) => void): Unsubscribe {
   return onSnapshot(doc(db, "users", uid, "sync", "backup"), snapshot => {
-    callback(snapshot.exists() ? snapshot.data().backup ?? null : null, snapshot.exists() ? snapshot.data().generation ?? "legacy" : "legacy");
+    const data = snapshot.exists() ? snapshot.data() : null;
+    callback(data?.backup ?? null, data?.generation ?? "legacy", data?.writerId ?? null);
   }, error => onError(error));
 }
 
-export async function saveFirebaseBackup(uid: string, backup: unknown, generation: string): Promise<void> {
+export async function saveFirebaseBackup(uid: string, backup: unknown, generation: string, writerId: string): Promise<void> {
   const cleanBackup = JSON.parse(JSON.stringify(backup));
-  await setDoc(doc(db, "users", uid, "sync", "backup"), { backup: cleanBackup, generation, updatedAt: serverTimestamp() });
+  await setDoc(doc(db, "users", uid, "sync", "backup"), { backup: cleanBackup, generation, writerId, updatedAt: serverTimestamp() });
 }

@@ -44,7 +44,7 @@ function backupDiffText(value: unknown): string {
   return JSON.stringify({ ...data, version: BACKUP_VERSION, lessons }, null, 2);
 }
 
-function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown): unknown {
+function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseValue: unknown = null): unknown {
   if (!localValue || typeof localValue !== "object" || !remoteValue || typeof remoteValue !== "object") return remoteValue;
   const local = localValue as any;
   const remote = remoteValue as any;
@@ -63,6 +63,8 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown): unknow
   const localLessons = Array.isArray(local.lessons) ? local.lessons : [];
   const remoteLessons = Array.isArray(remote.lessons) ? remote.lessons : [];
   const remoteById = new Map(remoteLessons.map((lesson: any) => [lesson.id, lesson]));
+  const baseLessons = Array.isArray((baseValue as any)?.lessons) ? (baseValue as any).lessons : [];
+  const baseById = new Map(baseLessons.map((lesson: any) => [lesson.id, lesson]));
   const merged = new Map<string, any>();
   for (const remoteLesson of remoteLessons) merged.set(remoteLesson.id, normalizeLesson(remoteLesson));
   const conflicts: any[] = [];
@@ -77,7 +79,11 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown): unknow
     const combined = normalizeLesson(winner);
     combined.studySecondsByDate = mergeDates(localLesson.studySecondsByDate, remoteLesson.studySecondsByDate);
     combined.lastStudiedAt = Math.max(localLesson.lastStudiedAt ?? 0, remoteLesson.lastStudiedAt ?? 0) || undefined;
-    if (contentDiffers) {
+    const baseLesson = baseById.get(localLesson.id) as any;
+    const hasTrueConcurrentEdit = contentDiffers && (baseLesson
+      ? identityOf(localLesson) !== identityOf(baseLesson) && identityOf(remoteLesson) !== identityOf(baseLesson)
+      : localTime === remoteTime);
+    if (hasTrueConcurrentEdit) {
       const conflict = normalizeLesson(loser);
       conflict.id = `${localLesson.id}-conflict-${loser.updatedAt ?? 0}`;
       conflict.name = `${loser.name} (conflict)`;
@@ -85,9 +91,18 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown): unknow
     }
     merged.set(localLesson.id, combined);
   }
+  const candidates = [...merged.values(), ...conflicts];
+  const staleConflictIds = new Set<string>();
+  for (const lesson of candidates) {
+    const match = String(lesson.id).match(/^(.*)-conflict-(\d+)$/);
+    if (!match) continue;
+    const original = merged.get(match[1]);
+    if (original && (original.updatedAt ?? 0) > Number(match[2]) && (lesson.updatedAt ?? 0) <= Number(match[2])) staleConflictIds.add(lesson.id);
+  }
   const bySignature = new Map<string, any>();
   const idAliases = new Map<string, string>();
-  for (const lesson of [...merged.values(), ...conflicts]) {
+  for (const lesson of candidates) {
+    if (staleConflictIds.has(lesson.id)) continue;
     const signature = identityOf(lesson);
     const existing = bySignature.get(signature);
     if (!existing) { bySignature.set(signature, lesson); continue; }
@@ -2343,9 +2358,9 @@ export default function VocabPage() {
             input.value = "";
             if (file) void importData(file);
           }} />
-          <Suspense fallback={null}><FirebaseSyncPanel open={firebaseSyncOpen} onClose={() => { sessionStorage.removeItem(FIREBASE_SYNC_OPEN_KEY); setFirebaseSyncOpen(false); }} backup={createBackup()} onRemoteBackup={(remote, replace) => {
+          <Suspense fallback={null}><FirebaseSyncPanel open={firebaseSyncOpen} onClose={() => { sessionStorage.removeItem(FIREBASE_SYNC_OPEN_KEY); setFirebaseSyncOpen(false); }} backup={createBackup()} onRemoteBackup={(remote, replace, base) => {
             const local = createBackup();
-            const merged = replace ? remote : mergeFirebaseBackups(local, remote);
+            const merged = replace ? remote : mergeFirebaseBackups(local, remote, base);
             if (backupDiffText(merged) === backupDiffText(local)) return;
             const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
             void importData(file, false, true);
