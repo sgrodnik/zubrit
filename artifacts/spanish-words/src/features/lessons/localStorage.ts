@@ -38,13 +38,15 @@ export function loadLessonState(): LessonState {
       const lessons: Lesson[] = saved.lessons.map((lesson: any) => {
         let wordsText = mergeLegacyTaps(lesson.wordsText ?? "", lesson.taps ?? {});
         if (legacyInverted && !isInverted(wordsText)) wordsText = setInverted(wordsText, true);
+        const updatedAt = lesson.updatedAt ?? Date.now();
         return {
           id: lesson.id,
           name: lesson.name,
           wordsText,
           randomize: lesson.randomize === true,
           createdAt: lesson.createdAt ?? Date.now(),
-          updatedAt: lesson.updatedAt ?? Date.now(),
+          updatedAt,
+          syncUpdatedAt: lesson.syncUpdatedAt ?? updatedAt,
           lastStudiedAt: Number.isFinite(lesson.lastStudiedAt) ? lesson.lastStudiedAt : undefined,
           studySecondsByDate: normalizeStudySeconds(lesson.studySecondsByDate),
         };
@@ -65,6 +67,7 @@ export function loadLessonState(): LessonState {
     randomize: false,
     createdAt: now,
     updatedAt: now,
+    syncUpdatedAt: now,
     studySecondsByDate: {},
   };
   return { lessons: [lesson], activeId: lesson.id };

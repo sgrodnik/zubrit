@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
 import changelogMarkdown from "../../../../CHANGELOG.md?raw";
 import type { Lesson, LessonState, Word } from "../features/lessons/types";
-import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords, withoutLessonFlags } from "../features/lessons/model";
+import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInverted, setLineComplexity, setLineWords } from "../features/lessons/model";
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
 import { BackupDiff } from "../features/lessons/BackupDiff";
 import { BackupSummary } from "../features/lessons/BackupSummary";
@@ -44,6 +44,10 @@ function backupDiffText(value: unknown): string {
   return JSON.stringify({ ...data, version: BACKUP_VERSION, lessons }, null, 2);
 }
 
+function cardContentSignature(text: string): string {
+  return JSON.stringify(parseWords(text).map(({ russian, spanish, group, joinWithPrevious, singleSided }) => ({ russian, spanish, group, joinWithPrevious: !!joinWithPrevious, singleSided: !!singleSided })));
+}
+
 function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseValue: unknown = null): unknown {
   if (!localValue || typeof localValue !== "object" || !remoteValue || typeof remoteValue !== "object") return remoteValue;
   const local = localValue as any;
@@ -51,12 +55,10 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseVal
   const linesOf = (lesson: any): string[] => Array.isArray(lesson.wordLines) ? lesson.wordLines : typeof lesson.wordsText === "string" ? lesson.wordsText.split("\n") : [];
   const normalizeLesson = (lesson: any) => {
     const { wordsText: _wordsText, ...rest } = lesson;
-    return { ...rest, wordLines: linesOf(lesson) };
+    return { ...rest, syncUpdatedAt: lesson.syncUpdatedAt ?? lesson.updatedAt ?? 0, wordLines: linesOf(lesson) };
   };
-  const identityOf = (lesson: any) => JSON.stringify({
-    name: String(lesson.name ?? "").trim().toLocaleLowerCase(),
-    cards: parseWords(linesOf(lesson).join("\n")).map(({ russian, spanish, group, joinWithPrevious, singleSided }) => ({ russian, spanish, group, joinWithPrevious: !!joinWithPrevious, singleSided: !!singleSided })),
-  });
+  const identityOf = (lesson: any) => JSON.stringify({ name: String(lesson.name ?? "").trim().toLocaleLowerCase(), cards: cardContentSignature(linesOf(lesson).join("\n")) });
+  const syncTime = (lesson: any) => lesson.syncUpdatedAt ?? lesson.updatedAt ?? 0;
   const mergeDates = (a: Record<string, number> = {}, b: Record<string, number> = {}) => Object.fromEntries(
     [...new Set([...Object.keys(a), ...Object.keys(b)])].map(date => [date, Math.max(a[date] ?? 0, b[date] ?? 0)]),
   );
@@ -72,20 +74,21 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseVal
     const remoteLesson = remoteById.get(localLesson.id) as any;
     if (!remoteLesson) { merged.set(localLesson.id, normalizeLesson(localLesson)); continue; }
     const contentDiffers = identityOf(localLesson) !== identityOf(remoteLesson);
-    const localTime = localLesson.updatedAt ?? 0;
-    const remoteTime = remoteLesson.updatedAt ?? 0;
+    const localTime = syncTime(localLesson);
+    const remoteTime = syncTime(remoteLesson);
     const winner = localTime > remoteTime ? localLesson : remoteLesson;
     const loser = winner === localLesson ? remoteLesson : localLesson;
     const combined = normalizeLesson(winner);
     combined.studySecondsByDate = mergeDates(localLesson.studySecondsByDate, remoteLesson.studySecondsByDate);
     combined.lastStudiedAt = Math.max(localLesson.lastStudiedAt ?? 0, remoteLesson.lastStudiedAt ?? 0) || undefined;
+    combined.syncUpdatedAt = Math.max(localTime, remoteTime);
     const baseLesson = baseById.get(localLesson.id) as any;
     const hasTrueConcurrentEdit = contentDiffers && (baseLesson
       ? identityOf(localLesson) !== identityOf(baseLesson) && identityOf(remoteLesson) !== identityOf(baseLesson)
       : localTime === remoteTime);
     if (hasTrueConcurrentEdit) {
       const conflict = normalizeLesson(loser);
-      conflict.id = `${localLesson.id}-conflict-${loser.updatedAt ?? 0}`;
+      conflict.id = `${localLesson.id}-conflict-${syncTime(loser)}`;
       conflict.name = `${loser.name} (conflict)`;
       if (!merged.has(conflict.id)) conflicts.push(conflict);
     }
@@ -97,7 +100,7 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseVal
     const match = String(lesson.id).match(/^(.*)-conflict-(\d+)$/);
     if (!match) continue;
     const original = merged.get(match[1]);
-    if (original && (original.updatedAt ?? 0) > Number(match[2]) && (lesson.updatedAt ?? 0) <= Number(match[2])) staleConflictIds.add(lesson.id);
+    if (original && syncTime(original) > Number(match[2]) && syncTime(lesson) <= Number(match[2])) staleConflictIds.add(lesson.id);
   }
   const bySignature = new Map<string, any>();
   const idAliases = new Map<string, string>();
@@ -106,10 +109,11 @@ function mergeFirebaseBackups(localValue: unknown, remoteValue: unknown, baseVal
     const signature = identityOf(lesson);
     const existing = bySignature.get(signature);
     if (!existing) { bySignature.set(signature, lesson); continue; }
-    const winner = (lesson.updatedAt ?? 0) > (existing.updatedAt ?? 0) ? lesson : existing;
+    const winner = syncTime(lesson) > syncTime(existing) ? lesson : existing;
     winner.studySecondsByDate = mergeDates(existing.studySecondsByDate, lesson.studySecondsByDate);
     winner.createdAt = Math.min(existing.createdAt ?? Infinity, lesson.createdAt ?? Infinity);
     winner.updatedAt = Math.max(existing.updatedAt ?? 0, lesson.updatedAt ?? 0);
+    winner.syncUpdatedAt = Math.max(syncTime(existing), syncTime(lesson));
     winner.lastStudiedAt = Math.max(existing.lastStudiedAt ?? 0, lesson.lastStudiedAt ?? 0) || undefined;
     bySignature.set(signature, winner);
     idAliases.set(winner === lesson ? existing.id : lesson.id, winner.id);
@@ -1764,12 +1768,17 @@ export default function VocabPage() {
     setShowHome(true);
   };
 
-  const updateActiveLesson = (update: (lesson: Lesson) => Lesson, updateTimestamp = true) => {
+  const updateActiveLesson = (update: (lesson: Lesson) => Lesson) => {
     setLessonState(state => ({
       ...state,
-      lessons: state.lessons.map(lesson => lesson.id === state.activeId
-        ? { ...update(lesson), updatedAt: updateTimestamp ? Date.now() : lesson.updatedAt }
-        : lesson),
+      lessons: state.lessons.map(lesson => {
+        if (lesson.id !== state.activeId) return lesson;
+        const next = update(lesson);
+        if (next.name === lesson.name && next.randomize === lesson.randomize && next.wordsText === lesson.wordsText) return lesson;
+        const now = Date.now();
+        const cardContentChanged = cardContentSignature(next.wordsText) !== cardContentSignature(lesson.wordsText);
+        return { ...next, updatedAt: cardContentChanged ? now : lesson.updatedAt, syncUpdatedAt: now };
+      }),
     }));
   };
 
@@ -1784,6 +1793,7 @@ export default function VocabPage() {
       randomize: copyLesson ? activeLesson.randomize : false,
       createdAt: now,
       updatedAt: now,
+      syncUpdatedAt: now,
       studySecondsByDate: {},
     };
     setLessonState(state => ({ lessons: [...state.lessons, lesson], activeId: lesson.id }));
@@ -1803,7 +1813,7 @@ export default function VocabPage() {
     if (name !== activeLesson.name) {
       setLessonState(state => ({
         ...state,
-        lessons: state.lessons.map(lesson => lesson.id === state.activeId ? { ...lesson, name, updatedAt: Date.now() } : lesson),
+        lessons: state.lessons.map(lesson => lesson.id === state.activeId ? { ...lesson, name, syncUpdatedAt: Date.now() } : lesson),
       }));
     }
     setNewLessonName(name);
@@ -1911,11 +1921,8 @@ export default function VocabPage() {
           if (lesson.id !== sourceWord.sourceLessonId) return lesson;
           const currentWord = parseWords(lesson.wordsText).find(word => word.id === sourceWord.sourceLineId);
           if (!currentWord) return lesson;
-          return {
-            ...lesson,
-            updatedAt: Date.now(),
-            wordsText: setLineComplexity(lesson.wordsText, sourceWord.sourceLineId!, Math.max(0, change(currentWord.complexity))),
-          };
+          const wordsText = setLineComplexity(lesson.wordsText, sourceWord.sourceLineId!, Math.max(0, change(currentWord.complexity)));
+          return wordsText === lesson.wordsText ? lesson : { ...lesson, syncUpdatedAt: Date.now(), wordsText };
         }),
       }));
       return;
@@ -1974,12 +1981,16 @@ export default function VocabPage() {
     });
     setAllRevealed(false);
     lastAutoRevealedKeyRef.current = null;
-    const updatedAt = Date.now();
+    const syncUpdatedAt = Date.now();
     setLessonState(state => ({
       ...state,
-      lessons: state.lessons.map(lesson => lesson.id === targetLessonId
-        ? { ...lesson, updatedAt, wordsText: setLineWords(lesson.wordsText, targetLineId, sourceFirst, sourceSecond) }
-        : lesson),
+      lessons: state.lessons.map(lesson => {
+        if (lesson.id !== targetLessonId) return lesson;
+        const wordsText = setLineWords(lesson.wordsText, targetLineId, sourceFirst, sourceSecond);
+        if (wordsText === lesson.wordsText) return lesson;
+        const cardContentChanged = cardContentSignature(wordsText) !== cardContentSignature(lesson.wordsText);
+        return { ...lesson, wordsText, syncUpdatedAt, updatedAt: cardContentChanged ? syncUpdatedAt : lesson.updatedAt };
+      }),
     }));
     return true;
   };
@@ -2001,14 +2012,13 @@ export default function VocabPage() {
   const reset = (key: string) => changeTap(key, () => 0);
   const resetAll = () => {
     if (isComplexLesson) {
-      const updatedAt = Date.now();
+      const syncUpdatedAt = Date.now();
       setLessonState(state => ({
         ...state,
-        lessons: state.lessons.map(lesson => ({
-          ...lesson,
-          updatedAt,
-          wordsText: parseWords(lesson.wordsText).reduce((text, word) => setLineComplexity(text, word.id, 0), lesson.wordsText),
-        })),
+        lessons: state.lessons.map(lesson => {
+          const wordsText = parseWords(lesson.wordsText).reduce((text, word) => setLineComplexity(text, word.id, 0), lesson.wordsText);
+          return wordsText === lesson.wordsText ? lesson : { ...lesson, syncUpdatedAt, wordsText };
+        }),
       }));
       return;
     }
@@ -2069,6 +2079,7 @@ export default function VocabPage() {
           randomize: item.randomize === true,
           createdAt: Number.isFinite(item.createdAt) ? item.createdAt : now,
           updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : now,
+          syncUpdatedAt: Number.isFinite(item.syncUpdatedAt) ? item.syncUpdatedAt : Number.isFinite(item.updatedAt) ? item.updatedAt : now,
           lastStudiedAt: Number.isFinite(item.lastStudiedAt) ? item.lastStudiedAt : undefined,
           studySecondsByDate: normalizeStudySeconds(item.studySecondsByDate),
         };
@@ -2332,6 +2343,14 @@ export default function VocabPage() {
     : buttonOffersTop ? "↑" : "↻";
   const revealButtonTitle = `${revealButtonLabel}${hasHiddenWords && !isScrollingToReveal && !shouldScrollToReveal ? ` · ${t.revealNextHint}` : ""} · ${t.dragToMove}`;
 
+  const firebaseSyncPanel =           <Suspense fallback={null}><FirebaseSyncPanel open={firebaseSyncOpen} onClose={() => { sessionStorage.removeItem(FIREBASE_SYNC_OPEN_KEY); setFirebaseSyncOpen(false); }} backup={createBackup()} onRemoteBackup={(remote, replace, base) => {
+            const local = createBackup();
+            const merged = replace ? remote : mergeFirebaseBackups(local, remote, base);
+            if (backupDiffText(merged) === backupDiffText(local)) return;
+            const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
+            void importData(file, false, true);
+          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced, viewDiff: t.firebaseViewDiff, of: t.firebaseOf, unchanged: t.firebaseUnchanged, difficulty: getLang() === "ru" ? "сложность" : "difficulty", locale: getLang() === "ru" ? "ru-RU" : "en-US", studyTime: getLang() === "ru" ? "учёба" : "study", log: getLang() === "ru" ? "Журнал синхронизации" : "Sync log", content: getLang() === "ru" ? "карточки" : "cards", history: getLang() === "ru" ? "История синхронизаций" : "Sync history", back: getLang() === "ru" ? "Назад" : "Back", devicePrompt: getLang() === "ru" ? "Как назвать это устройство?" : "Name this device", saveDevice: getLang() === "ru" ? "Сохранить" : "Save", historyEmpty: getLang() === "ru" ? "Событий пока нет" : "No sync events yet", eventForms: getLang() === "ru" ? ["синхронизация", "синхронизации", "синхронизаций"] : ["sync", "syncs", "syncs"] }} /></Suspense>;
+
   if (showHome) {
     const allHomeWords = lessonState.lessons.flatMap(lesson => parseWords(lesson.wordsText));
     const complexWordCount = allHomeWords.filter(word => word.complexity > 0).length;
@@ -2346,6 +2365,7 @@ export default function VocabPage() {
         : "";
     return (
       <>
+        {firebaseSyncPanel}
         <style>{`body { background: ${p.bg}; color: ${p.fg}; } .zc { padding: 1.5rem; padding-bottom: calc(56px + env(safe-area-inset-bottom)); max-width: ${settings.maxWidth}px; margin: 0 auto; } @media (max-width: 600px) { .zc { padding: 1.5rem 0.75rem; padding-bottom: calc(56px + env(safe-area-inset-bottom)); } } .changelog-bar { transition: opacity 180ms ease, transform 180ms ease; } @media (prefers-reduced-motion: reduce) { .changelog-bar { transition: none; } }`}</style>
         <main className="zc">
           <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: "1rem" }}>
@@ -2364,13 +2384,7 @@ export default function VocabPage() {
             input.value = "";
             if (file) void importData(file);
           }} />
-          <Suspense fallback={null}><FirebaseSyncPanel open={firebaseSyncOpen} onClose={() => { sessionStorage.removeItem(FIREBASE_SYNC_OPEN_KEY); setFirebaseSyncOpen(false); }} backup={createBackup()} onRemoteBackup={(remote, replace, base) => {
-            const local = createBackup();
-            const merged = replace ? remote : mergeFirebaseBackups(local, remote, base);
-            if (backupDiffText(merged) === backupDiffText(local)) return;
-            const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
-            void importData(file, false, true);
-          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced, viewDiff: t.firebaseViewDiff, of: t.firebaseOf, unchanged: t.firebaseUnchanged }} /></Suspense>
+
           {githubSyncOpen && <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !githubSyncBusy) setGithubSyncOpen(false); }} style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16, background: "rgba(0,0,0,.48)" }}>
             <section role="dialog" aria-modal="true" aria-labelledby="github-backup-title" style={{ width: "100%", maxWidth: 420, maxHeight: "calc(100dvh - 32px)", overflowY: "auto", padding: 16, background: p.bg, color: p.fg, border: `1px solid ${p.divider}`, borderRadius: 10, boxShadow: "0 8px 32px rgba(0,0,0,.25)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
@@ -2490,6 +2504,7 @@ export default function VocabPage() {
 
   return (
     <>
+      {firebaseSyncPanel}
       <style>{`
         body { background: ${p.bg}; color: ${p.fg}; }
         .zc { padding: 1.5rem; padding-bottom: 100vh; max-width: ${settings.maxWidth}px; margin: 0 auto; }
@@ -2531,9 +2546,10 @@ export default function VocabPage() {
             <option value={COMPLEX_LESSON_ID}>{t.complexLesson}</option>
             {sortedLessons.map((lesson, index) => <option key={lesson.id} value={lesson.id}>{sortedLessons.length - index}. {lesson.name} — {lessonStudySummary(lesson, todayStudyDate, clockNow, t)}</option>)}
           </select>
-          {!isComplexLesson && <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <button type="button" onClick={() => { setNewLessonName(activeLesson.name); setLessonDetailsOpen(true); }} style={lnk}>{t.details}</button>
-          </div>}
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <button type="button" onClick={() => { sessionStorage.setItem(FIREBASE_SYNC_OPEN_KEY, "1"); setFirebaseSyncOpen(true); }} style={lnk}>{t.firebaseSync}</button>
+            {!isComplexLesson && <button type="button" onClick={() => { setNewLessonName(activeLesson.name); setLessonDetailsOpen(true); }} style={lnk}>{t.details}</button>}
+          </div>
         </div>
 
         {lessonDetailsOpen && <div role="dialog" aria-modal="true" aria-label={t.lessonDetails} onClick={event => { if (event.target === event.currentTarget) cancelLessonName(); }} style={{ position: "fixed", inset: 0, zIndex: 100, background: "#0008", display: "grid", placeItems: "center", padding: 16 }}>
@@ -2643,7 +2659,7 @@ export default function VocabPage() {
               <span style={{ width: 120 }}>{t.reverseTranslation}</span>
               <input type="checkbox" checked={isInverted(wordsText)}
                 onChange={event => {
-                  updateActiveLesson(lesson => ({ ...lesson, wordsText: setInverted(lesson.wordsText, event.target.checked) }), false);
+                  updateActiveLesson(lesson => ({ ...lesson, wordsText: setInverted(lesson.wordsText, event.target.checked) }));
                   lastAutoRevealedKeyRef.current = null;
                   setRevealed(new Set());
                   setPartialReveals(new Map());
@@ -2663,10 +2679,7 @@ export default function VocabPage() {
               {/* Source data */}
               <div>
                 <div style={{ marginBottom: "0.4rem", color: p.fgMuted }}>{t.wordListHint}</div>
-                <NumberedTextarea value={wordsText} onChange={text => updateActiveLesson(
-                  lesson => ({ ...lesson, wordsText: text }),
-                  withoutLessonFlags(text) !== withoutLessonFlags(wordsText),
-                )} onBlur={() => {}} onReveal={() => setSourceRevealed(true)} sourceRevealed={sourceRevealed} p={p} maxHeight={220} />
+                <NumberedTextarea value={wordsText} onChange={text => updateActiveLesson(lesson => ({ ...lesson, wordsText: text }))} onBlur={() => {}} onReveal={() => setSourceRevealed(true)} sourceRevealed={sourceRevealed} p={p} maxHeight={220} />
               </div>
             </>}
 
