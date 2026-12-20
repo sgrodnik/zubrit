@@ -559,6 +559,9 @@ const LANGUAGES = {
     returnHome: "Вернуться на главную",
     nextLesson: "Следующий урок",
     showRevealButton: "Показывать плавающую кнопку",
+    forcePortrait: "Форсировать портретный режим",
+    portraitModeHint: "Зависит от поддержки браузера и режима установленного PWA.",
+    portraitModeUnavailable: "Браузер не поддерживает блокировку ориентации в этом режиме.",
     revealButtonSize: "Размер кнопки (px)",
     scrollToTop: "Прокрутить наверх",
     restartReveals: "Закрыть все строки и начать заново",
@@ -712,6 +715,9 @@ const LANGUAGES = {
     returnHome: "Back to home",
     nextLesson: "Next lesson",
     showRevealButton: "Show floating button",
+    forcePortrait: "Force portrait orientation",
+    portraitModeHint: "Depends on browser support and installed PWA mode.",
+    portraitModeUnavailable: "This browser cannot lock orientation in the current mode.",
     revealButtonSize: "Button size (px)",
     scrollToTop: "Scroll to top",
     restartReveals: "Hide all answers and start again",
@@ -744,7 +750,7 @@ const getLang = () => (typeof navigator !== "undefined" && navigator.language.st
 type Theme = "day" | "night" | "auto";
 type ComplexSort = "original" | "easy" | "hard";
 type ViewMode = "auto" | "table" | "chat";
-interface Settings { viewModePreference: ViewMode; fontSize: number; rowSpacing: number; complexRandomize: boolean; complexSort: ComplexSort; theme: Theme; soft: boolean; maxWidth: number; autoScroll: boolean; showRevealButton: boolean; revealButtonSize: number; }
+interface Settings { viewModePreference: ViewMode; fontSize: number; rowSpacing: number; complexRandomize: boolean; complexSort: ComplexSort; theme: Theme; soft: boolean; maxWidth: number; autoScroll: boolean; showRevealButton: boolean; forcePortrait: boolean; revealButtonSize: number; }
 
 function normalizeSettings(value: any): Settings {
   const p = value && typeof value === "object" ? value : {};
@@ -761,6 +767,7 @@ function normalizeSettings(value: any): Settings {
     maxWidth: Number.isFinite(p.maxWidth) ? p.maxWidth : 680,
     autoScroll: typeof p.autoScroll === "boolean" ? p.autoScroll : true,
     showRevealButton: typeof p.showRevealButton === "boolean" ? p.showRevealButton : true,
+    forcePortrait: typeof p.forcePortrait === "boolean" ? p.forcePortrait : false,
     revealButtonSize: Number.isFinite(p.revealButtonSize) ? Math.round(Math.min(MAX_REVEAL_BUTTON_SIZE, Math.max(MIN_REVEAL_BUTTON_SIZE, p.revealButtonSize))) : DEFAULT_REVEAL_BUTTON_SIZE,
   };
 }
@@ -770,6 +777,19 @@ function loadSettings(): Settings {
   catch { return normalizeSettings(null); }
 }
 function saveSettings(s: Settings) { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); }
+
+type OrientationLockApi = { lock?: (orientation: "portrait") => Promise<void>; unlock?: () => void };
+
+function requestPortraitOrientation(): Promise<void> {
+  const orientation = (typeof window !== "undefined" ? window.screen.orientation : undefined) as OrientationLockApi | undefined;
+  if (!orientation || typeof orientation.lock !== "function") return Promise.reject(new Error("unsupported"));
+  return orientation.lock("portrait");
+}
+
+function releaseOrientationLock() {
+  const orientation = (typeof window !== "undefined" ? window.screen.orientation : undefined) as OrientationLockApi | undefined;
+  if (orientation && typeof orientation.unlock === "function") orientation.unlock();
+}
 
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr];
@@ -1029,6 +1049,15 @@ export default function VocabPage() {
   const [complexStudySecondsByDate, setComplexStudySecondsByDate] = useState<Record<string, number>>(loadComplexStudySeconds);
   const [complexLastStudiedAt, setComplexLastStudiedAt] = useState<number | undefined>(loadComplexLastStudiedAt);
   const t = LANGUAGES[getLang()];
+  const changePortraitPreference = (enabled: boolean) => {
+    setSettings(current => ({ ...current, forcePortrait: enabled }));
+    if (!enabled) {
+      releaseOrientationLock();
+      setPortraitModeStatus("");
+      return;
+    }
+    void requestPortraitOrientation().then(() => setPortraitModeStatus("")).catch(() => setPortraitModeStatus(t.portraitModeUnavailable));
+  };
   const wordsText = activeLesson.wordsText;
   const inverted = isInverted(wordsText);
   const lessonWordsSignature = lessonState.lessons.map(lesson => `${lesson.id}\u0000${lesson.wordsText}`).join("\u0001");
@@ -1054,6 +1083,7 @@ export default function VocabPage() {
     });
   }, [isComplexLesson, wordsText, inverted, lessonWordsSignature]);
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [portraitModeStatus, setPortraitModeStatus] = useState("");
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [revealButtonSizeDraft, setRevealButtonSizeDraft] = useState(String(settings.revealButtonSize));
@@ -1245,6 +1275,16 @@ export default function VocabPage() {
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
+  useEffect(() => {
+    let active = true;
+    const lock = () => {
+      if (!settingsRef.current.forcePortrait) return;
+      void requestPortraitOrientation().then(() => { if (active) setPortraitModeStatus(""); }).catch(() => { if (active) setPortraitModeStatus(t.portraitModeUnavailable); });
+    };
+    lock();
+    window.addEventListener("pageshow", lock);
+    return () => { active = false; window.removeEventListener("pageshow", lock); };
+  }, []);
 
   useEffect(() => {
     const tick = () => accrueStudyTime(Date.now());
@@ -2714,6 +2754,12 @@ export default function VocabPage() {
                     </label>
                   </span>
                 </label>
+
+                <label style={lbl}>
+                  <span style={{ width: 120 }}>{t.forcePortrait}</span>
+                  <input type="checkbox" checked={settings.forcePortrait} onChange={event => changePortraitPreference(event.target.checked)} />
+                </label>
+                <div style={{ marginTop: -6, color: portraitModeStatus ? p.fgMuted : p.fgVeryMuted, fontSize: 12 }} role={portraitModeStatus ? "status" : undefined}>{portraitModeStatus || t.portraitModeHint}</div>
 
                 <label style={lbl}>
                   <span style={{ width: 120 }}>{t.fontSize}</span>
