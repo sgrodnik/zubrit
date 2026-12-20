@@ -215,6 +215,11 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   const deviceNameEditedRef = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEvents, setHistoryEvents] = useState<FirebaseSyncEvent[]>([]);
+  const [historyNow, setHistoryNow] = useState(Date.now());
+  useEffect(() => {
+    const interval = window.setInterval(() => setHistoryNow(Date.now()), 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
   const recordSync = () => {
     if (user && device) void recordFirebaseSyncEvent(user.uid, device).then(() => setMessage(labels.status)).catch(error => setMessage(`${labels.error}: ${String(error)}`));
   };
@@ -387,6 +392,12 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   }, [backup, user, device, labels.status, labels.error]);
 
   const syncSummary = message || labels.status;
+  const relativeSyncTime = (timestamp: number) => {
+    const minutes = Math.max(0, Math.floor((historyNow - timestamp) / 60_000));
+    const relative = minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+    const time = new Intl.DateTimeFormat(labels.locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(timestamp);
+    return `${relative}, ${time}`;
+  };
   const mustRegisterDevice = Boolean(user && deviceLookupComplete && !device && suggestedDeviceName);
 
   const runAuth = async (action: "sign-in" | "create") => {
@@ -437,14 +448,11 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 12 }}><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button><button type="submit" disabled={busy || !deviceNameDraft.trim()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.saveDevice}</button></div>
       </form> : historyOpen ? <>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}><button type="button" onClick={() => setHistoryOpen(false)} style={{ color: palette.fg, background: "none", border: 0 }}>← {labels.back}</button><strong>{labels.history}</strong></div>
-        <div style={{ maxHeight: "68vh", overflowY: "auto", fontSize: 13 }}>{groupSyncEvents(historyEvents).length ? groupSyncEvents(historyEvents).map((group, index) => {
-          const format = (timestamp: number) => new Intl.DateTimeFormat(labels.locale, { dateStyle: "medium", timeStyle: "medium" }).format(timestamp);
-          return <div key={`${group.deviceName}-${group.start}-${index}`} style={{ padding: "8px 0", borderBottom: `1px solid ${palette.divider}` }}><div>{group.deviceName}</div><div style={{ color: palette.fgMuted }}>{format(group.start)}{group.count > 1 ? ` — ${format(group.end)}` : ""} · {group.count} {plural(group.count, labels.eventForms)}</div></div>;
-        }) : <div style={{ color: palette.fgMuted }}>{labels.historyEmpty}</div>}</div>
+        <div style={{ maxHeight: "68vh", overflowY: "auto", fontSize: 13 }}>{groupSyncEvents(historyEvents).length ? groupSyncEvents(historyEvents).map((group, index) => <div key={`${group.deviceName}-${group.start}-${index}`} style={{ padding: "8px 0", borderBottom: `1px solid ${palette.divider}` }}><div>{group.deviceName}</div><div style={{ color: palette.fgMuted }}>{relativeSyncTime(group.start)}{group.count > 1 ? ` — ${relativeSyncTime(group.end)}` : ""} · {group.count} {plural(group.count, labels.eventForms)}</div></div>) : <div style={{ color: palette.fgMuted }}>{labels.historyEmpty}</div>}</div>
       </> : <>
         <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{user.email} · {device.name}</div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}><span role="status" style={{ fontSize: 12, color: message && message !== labels.status ? "#c0392b" : palette.fgMuted }}>{syncSummary}</span><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button></div>
-        {(syncDetails.length > 0 || syncDiff) && <details style={{ marginTop: 10, fontSize: 12, color: palette.fgMuted }}><summary style={{ cursor: "pointer" }}>{labels.details}</summary>{syncDetails.length > 0 && <ul style={{ maxHeight: "22vh", overflowY: "auto", margin: "6px 0 0", paddingLeft: 18 }}>{syncDetails.map((item, index) => <li key={`${item.name}-${index}`} style={{ marginBottom: 4 }}>{labels[item.direction]} · {item.name}{item.cards ? ` · ${labels.content}: ${item.cards}` : ""}{item.difficultyCards ? ` · ${labels.difficulty}: ${item.difficultyCards}` : ""}</li>)}</ul>}{syncDiff && <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>{labels.viewDiff}</summary><BackupDiff before={syncDiff.before} after={syncDiff.after} palette={palette} maxHeight="38vh" unchangedLabel={labels.unchanged} noChangesLabel={labels.noChanges} /></details>}</details>}
+        {(syncDetails.length > 0 || syncDiff) && <div style={{ marginTop: 10, fontSize: 12, color: palette.fgMuted }}>{syncDetails.length > 0 && <ul style={{ maxHeight: "22vh", overflowY: "auto", margin: "6px 0 0", paddingLeft: 18 }}>{syncDetails.map((item, index) => <li key={`${item.name}-${index}`} style={{ marginBottom: 4 }}>{labels[item.direction]} · {item.name}{item.cards ? ` · ${labels.content}: ${item.cards}` : ""}{item.difficultyCards ? ` · ${labels.difficulty}: ${item.difficultyCards}` : ""}</li>)}</ul>}{syncDiff && <details style={{ marginTop: 8 }}><summary style={{ cursor: "pointer" }}>{labels.viewDiff}</summary><BackupDiff before={syncDiff.before} after={syncDiff.after} palette={palette} maxHeight="38vh" unchangedLabel={labels.unchanged} noChangesLabel={labels.noChanges} /></details>}</div>}
         <button type="button" onClick={() => setHistoryOpen(true)} style={{ marginTop: 12, color: palette.fg, background: "none", border: `1px solid ${palette.divider}`, borderRadius: 6, padding: "7px 9px" }}>{labels.history}</button>
         <button type="button" disabled={busy} onClick={() => void replaceCloud()} style={{ marginLeft: 8, color: palette.fg, background: "none", border: `1px solid ${palette.divider}`, borderRadius: 6, padding: "7px 9px" }}>{labels.replaceCloud}</button>
       </> : <>
