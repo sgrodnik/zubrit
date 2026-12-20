@@ -211,6 +211,8 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   const [device, setDevice] = useState<FirebaseDevice | null>(null);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [suggestedDeviceName, setSuggestedDeviceName] = useState("");
+  const [deviceLookupComplete, setDeviceLookupComplete] = useState(false);
+  const deviceNameEditedRef = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyEvents, setHistoryEvents] = useState<FirebaseSyncEvent[]>([]);
   const recordSync = () => {
@@ -234,20 +236,25 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
 
   useEffect(() => {
     setDevice(null);
-    setSuggestedDeviceName("");
+    setDeviceLookupComplete(false);
+    deviceNameEditedRef.current = false;
+    const prefix = labels.locale.startsWith("ru") ? "Девайс" : "Device";
+    const initialSuggestion = `${prefix} 1`;
+    setSuggestedDeviceName(user ? initialSuggestion : "");
+    setDeviceNameDraft(user ? initialSuggestion : "");
     if (!user) return;
     let cancelled = false;
     void getFirebaseDevice(user.uid, deviceId).then(async saved => {
       if (cancelled) return;
-      if (saved) { setDevice(saved); return; }
+      if (saved) { setDevice(saved); setDeviceLookupComplete(true); return; }
       const names = await getFirebaseDeviceNames(user.uid);
       if (cancelled) return;
-      const prefix = labels.locale.startsWith("ru") ? "Девайс" : "Device";
       const number = names.reduce((max, name) => Math.max(max, Number(name.match(/^(?:девайс|device)\s*(\d+)$/i)?.[1] ?? 0)), 0) + 1;
       const suggestion = `${prefix} ${number}`;
       setSuggestedDeviceName(suggestion);
-      setDeviceNameDraft(suggestion);
-    }).catch(error => { if (!cancelled) setMessage(`${labels.error}: ${String(error)}`); });
+      if (!deviceNameEditedRef.current) setDeviceNameDraft(suggestion);
+      setDeviceLookupComplete(true);
+    }).catch(error => { if (!cancelled) { setDeviceLookupComplete(true); setMessage(`${labels.error}: ${String(error)}`); } });
     return () => { cancelled = true; };
   }, [user, deviceId, labels.locale, labels.error]);
 
@@ -380,7 +387,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
   }, [backup, user, device, labels.status, labels.error]);
 
   const syncSummary = message || labels.status;
-  const mustRegisterDevice = Boolean(user && !device && suggestedDeviceName);
+  const mustRegisterDevice = Boolean(user && deviceLookupComplete && !device && suggestedDeviceName);
 
   const runAuth = async (action: "sign-in" | "create") => {
     setBusy(true);
@@ -423,11 +430,12 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
     <section role="dialog" aria-modal="true" aria-label={labels.title} style={{ width: "100%", maxWidth: historyOpen ? 560 : 380, padding: 16, background: palette.bg, color: palette.fg, border: `1px solid ${palette.divider}`, borderRadius: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 14 }}><strong>{labels.title}</strong>{!mustRegisterDevice && <button type="button" onClick={onClose} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.close}</button>}</div>
       <div style={{ marginBottom: 12, fontSize: 12, color: palette.fgMuted }}>{labels.hint}</div>
-      {user ? !device ? <>
-        <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{suggestedDeviceName ? labels.devicePrompt : labels.status}</div>
-        <input value={deviceNameDraft} disabled={!suggestedDeviceName} onChange={event => setDeviceNameDraft(event.target.value)} aria-label={labels.devicePrompt} style={{ boxSizing: "border-box", width: "100%", padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }} />
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 12 }}><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button><button type="button" disabled={busy || !suggestedDeviceName || !deviceNameDraft.trim()} onClick={() => void registerDevice()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.saveDevice}</button></div>
-      </> : historyOpen ? <>
+      {user ? !device ? <form onSubmit={event => { event.preventDefault(); void registerDevice(); }}>
+        <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{labels.devicePrompt}</div>
+        <input autoFocus value={deviceNameDraft} onChange={event => { deviceNameEditedRef.current = true; setDeviceNameDraft(event.target.value); }} aria-label={labels.devicePrompt} style={{ boxSizing: "border-box", width: "100%", padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }} />
+        {message && <div role="alert" style={{ marginTop: 8, fontSize: 12, color: "#c0392b" }}>{message}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 12, marginTop: 12 }}><button type="button" onClick={() => void signOutFirebaseAccount()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.signOut}</button><button type="submit" disabled={busy || !deviceNameDraft.trim()} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.saveDevice}</button></div>
+      </form> : historyOpen ? <>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}><button type="button" onClick={() => setHistoryOpen(false)} style={{ color: palette.fg, background: "none", border: 0 }}>← {labels.back}</button><strong>{labels.history}</strong></div>
         <div style={{ maxHeight: "68vh", overflowY: "auto", fontSize: 13 }}>{groupSyncEvents(historyEvents).length ? groupSyncEvents(historyEvents).map((group, index) => {
           const format = (timestamp: number) => new Intl.DateTimeFormat(labels.locale, { dateStyle: "medium", timeStyle: "medium" }).format(timestamp);
