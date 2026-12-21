@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
 import { diffArrays } from "diff";
 import { BackupDiff } from "./BackupDiff";
+import { DeploymentStatus, type DeploymentInfo } from "../../components/DeploymentStatus";
 import { parseWords } from "./model";
 import { createFirebaseAccount, getFirebaseDevice, getFirebaseDeviceNames, observeFirebaseBackup, observeFirebaseSyncEvents, observeFirebaseUser, recordFirebaseSyncEvent, saveFirebaseBackup, saveFirebaseDevice, signInFirebaseAccount, signInFirebaseGoogle, signOutFirebaseAccount, type FirebaseDevice, type FirebaseSyncEvent } from "./firebaseSync";
 
@@ -185,12 +186,13 @@ function groupSyncEvents(events: FirebaseSyncEvent[]): Array<{ deviceName: strin
   return groups.sort((a, b) => b.end - a.end);
 }
 
-export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palette, labels }: {
+export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palette, labels, deploymentStatus }: {
   open: boolean;
   onClose: () => void;
   backup: unknown;
   onRemoteBackup: (backup: unknown, replace?: boolean, base?: unknown) => void;
-  palette: { fg: string; fgMuted: string; bg: string; divider: string };
+  deploymentStatus: DeploymentInfo;
+  palette: { fg: string; fgMuted: string; fgVeryMuted: string; bg: string; divider: string };
   labels: { title: string; email: string; password: string; signIn: string; create: string; google: string; signOut: string; close: string; status: string; hint: string; error: string; details: string; received: string; sent: string; merged: string; matched: string; noChanges: string; conflict: string; lessonForms: [string, string, string]; cardForms: [string, string, string]; replaceCloud: string; replaceConfirm: string; replaced: string; viewDiff: string; of: string; unchanged: string; difficulty: string; locale: string; studyTime: string; log: string; content: string; history: string; back: string; devicePrompt: string; saveDevice: string; historyEmpty: string; eventForms: [string, string, string] };
 }) {
   const [user, setUser] = useState<User | null>(null);
@@ -441,6 +443,7 @@ export function FirebaseSyncPanel({ open, onClose, backup, onRemoteBackup, palet
     <section role="dialog" aria-modal="true" aria-label={labels.title} style={{ width: "100%", maxWidth: historyOpen ? 560 : 380, padding: 16, background: palette.bg, color: palette.fg, border: `1px solid ${palette.divider}`, borderRadius: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 14 }}><strong>{labels.title}</strong>{!mustRegisterDevice && <button type="button" onClick={onClose} style={{ color: palette.fg, background: "none", border: 0 }}>{labels.close}</button>}</div>
       <div style={{ marginBottom: 12, fontSize: 12, color: palette.fgMuted }}>{labels.hint}</div>
+      <DeploymentStatus palette={palette} locale={labels.locale} status={deploymentStatus} />
       {user ? !device ? <form onSubmit={event => { event.preventDefault(); void registerDevice(); }}>
         <div style={{ marginBottom: 12, fontSize: 13, color: palette.fgMuted }}>{labels.devicePrompt}</div>
         <input autoFocus value={deviceNameDraft} onChange={event => { deviceNameEditedRef.current = true; setDeviceNameDraft(event.target.value); }} aria-label={labels.devicePrompt} style={{ boxSizing: "border-box", width: "100%", padding: 9, color: palette.fg, background: palette.bg, border: `1px solid ${palette.divider}`, borderRadius: 6 }} />

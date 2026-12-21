@@ -5,6 +5,7 @@ import { getLineSeparator, isInverted, normalizeStudySeconds, parseWords, setInv
 import { loadLessonState, saveLessonState } from "../features/lessons/localStorage";
 import { BackupDiff } from "../features/lessons/BackupDiff";
 import { BackupSummary } from "../features/lessons/BackupSummary";
+import { useDeploymentInfo } from "../components/DeploymentStatus";
 const FirebaseSyncPanel = lazy(() => import("../features/lessons/FirebaseSyncPanel").then(module => ({ default: module.FirebaseSyncPanel })));
 import { GITHUB_BACKUP_REPOSITORY_KEY, GITHUB_BACKUP_SHA_KEY, GITHUB_BACKUP_TOKEN_KEY, listGitHubBackupRepositories, readGitHubBackup, readGitHubBackupCommitDate, type GitHubBackupRepository, writeGitHubBackup } from "../features/lessons/githubBackup";
 
@@ -1032,6 +1033,7 @@ function CounterCell({ rk, count, onInc, onDec, onReset, onResetAll, onEdit, edi
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 export default function VocabPage() {
+  const deploymentInfo = useDeploymentInfo();
   const requestedLessonId = lessonIdFromPath();
   const [lessonState, setLessonState] = useState<LessonState>(() => {
     const state = loadLessonState();
@@ -2389,7 +2391,7 @@ export default function VocabPage() {
             if (backupDiffText(merged) === backupDiffText(local)) return;
             const file = new File([JSON.stringify(merged)], "firebase-sync.json", { type: "application/json" });
             void importData(file, false, true);
-          }} palette={p} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced, viewDiff: t.firebaseViewDiff, of: t.firebaseOf, unchanged: t.firebaseUnchanged, difficulty: getLang() === "ru" ? "сложность" : "difficulty", locale: getLang() === "ru" ? "ru-RU" : "en-US", studyTime: getLang() === "ru" ? "учёба" : "study", log: getLang() === "ru" ? "Журнал синхронизации" : "Sync log", content: getLang() === "ru" ? "карточки" : "cards", history: getLang() === "ru" ? "История синхронизаций" : "Sync history", back: getLang() === "ru" ? "Назад" : "Back", devicePrompt: getLang() === "ru" ? "Как назвать это устройство?" : "Name this device", saveDevice: getLang() === "ru" ? "Сохранить" : "Save", historyEmpty: getLang() === "ru" ? "Событий пока нет" : "No sync events yet", eventForms: getLang() === "ru" ? ["синхронизация", "синхронизации", "синхронизаций"] : ["sync", "syncs", "syncs"] }} /></Suspense>;
+          }} palette={p} deploymentStatus={deploymentInfo} labels={{ title: t.firebaseSync, email: t.firebaseEmail, password: t.firebasePassword, signIn: t.firebaseSignIn, create: t.firebaseCreate, google: t.firebaseGoogle, signOut: t.firebaseSignOut, close: t.close, status: t.firebaseSyncStatus, hint: t.firebaseSyncHint, error: t.firebaseSyncError, details: t.firebaseSyncDetails, received: t.firebaseReceived, sent: t.firebaseSent, merged: t.firebaseMerged, matched: t.firebaseMatched, noChanges: t.firebaseNoChanges, conflict: t.firebaseConflict, lessonForms: t.firebaseLessonForms, cardForms: t.firebaseCardForms, replaceCloud: t.firebaseReplaceCloud, replaceConfirm: t.firebaseReplaceConfirm, replaced: t.firebaseReplaced, viewDiff: t.firebaseViewDiff, of: t.firebaseOf, unchanged: t.firebaseUnchanged, difficulty: getLang() === "ru" ? "сложность" : "difficulty", locale: getLang() === "ru" ? "ru-RU" : "en-US", studyTime: getLang() === "ru" ? "учёба" : "study", log: getLang() === "ru" ? "Журнал синхронизации" : "Sync log", content: getLang() === "ru" ? "карточки" : "cards", history: getLang() === "ru" ? "История синхронизаций" : "Sync history", back: getLang() === "ru" ? "Назад" : "Back", devicePrompt: getLang() === "ru" ? "Как назвать это устройство?" : "Name this device", saveDevice: getLang() === "ru" ? "Сохранить" : "Save", historyEmpty: getLang() === "ru" ? "Событий пока нет" : "No sync events yet", eventForms: getLang() === "ru" ? ["синхронизация", "синхронизации", "синхронизаций"] : ["sync", "syncs", "syncs"] }} /></Suspense>;
 
   if (showHome) {
     const allHomeWords = lessonState.lessons.flatMap(lesson => parseWords(lesson.wordsText));
